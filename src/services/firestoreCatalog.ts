@@ -1,0 +1,913 @@
+import { signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  deleteField,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+  uploadImageToStorage,
+} from '../firebase';
+import { INITIAL_CATALOG } from '../data/seedCatalog';
+import {
+  ADMIN_EMAIL,
+  BLUEPRINT_LIMITS,
+  DEFAULT_DELIVERY_CHARGES,
+  DEFAULT_RETURN_POLICY_RULES,
+  DEFAULT_WHATSAPP_NUMBER,
+  FIXED_CATEGORIES,
+  normalizeCategoryKey,
+  Product,
+  ProductCategory,
+  Review,
+  StoreSettings,
+} from '../types/ecommerce';
+
+export function isSafeImageReference(val: string): boolean {
+  const trimmed = val.trim();
+  if (trimmed.length > BLUEPRINT_LIMITS.IMAGE_URL_MAX) return false;
+  if (!trimmed) return true;
+  if (trimmed.startsWith('/src/assets/')) {
+    return !trimmed.includes('..');
+  }
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeSocialUrl(val: string): boolean {
+  const trimmed = val.trim();
+  if (!trimmed) return true;
+  if (trimmed.length > BLUEPRINT_LIMITS.SOCIAL_URL_MAX) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function parseFirestoreErrorMessage(
+  err: unknown,
+  fallback = 'Cloud operation failed. Please try again.'
+): string {
+  if (!(err instanceof Error)) return fallback;
+  try {
+    const parsed = JSON.parse(err.message) as { error?: string };
+    if (parsed && typeof parsed.error === 'string') {
+      if (parsed.error.toLowerCase().includes('missing or insufficient permissions')) {
+        return `Cloud permission check failed. Sign in with the store owner Google account (${ADMIN_EMAIL}) to save permanently.`;
+      }
+      if (parsed.error.toLowerCase().includes('quota exceeded')) {
+        return 'Firestore daily free quota exceeded. Quota resets tomorrow.';
+      }
+      return parsed.error;
+    }
+  } catch {
+    // plain error message
+  }
+  return err.message || fallback;
+}
+
+function toIsoTime(val: unknown): string {
+  if (val instanceof Timestamp) {
+    return val.toDate().toISOString();
+  }
+  if (val && typeof (val as { toDate?: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (typeof val === 'string' && val.trim()) {
+    return val;
+  }
+  return '';
+}
+
+function toMillis(val: unknown): number {
+  if (val instanceof Timestamp) {
+    return val.toMillis();
+  }
+  if (val && typeof (val as { toMillis?: () => number }).toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  if (typeof val === 'string') {
+    const t = Date.parse(val);
+    return Number.isFinite(t) ? t : 0;
+  }
+  return 0;
+}
+
+function mapProductDoc(id: string, data: Record<string, unknown>): Product {
+  const rawCategory = typeof data.category === 'string' ? data.category : 'other-categories';
+  const category = (FIXED_CATEGORIES as string[]).includes(rawCategory)
+    ? (rawCategory as ProductCategory)
+    : normalizeCategoryKey(rawCategory);
+
+  const images = Array.isArray(data.images)
+    ? data.images.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+    : undefined;
+
+  const sizes = Array.isArray(data.sizes)
+    ? data.sizes.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    : ['Standard'];
+
+  const colors = Array.isArray(data.colors)
+    ? data.colors.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+    : ['Default'];
+
+  const variants = Array.isArray(data.variants)
+    ? data.variants.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : colors;
+
+  return {
+    id,
+    name: typeof data.name === 'string' ? data.name : 'Product',
+    ...(typeof data.nameEn === 'string' && data.nameEn.trim() ? { nameEn: data.nameEn } : {}),
+    sku: typeof data.sku === 'string' ? data.sku : id.slice(0, 16),
+    category,
+    ...(typeof data.subcategory === 'string' && data.subcategory.trim()
+      ? { subcategory: data.subcategory }
+      : {}),
+    ...(typeof data.badge === 'string' && data.badge.trim() ? { badge: data.badge } : {}),
+    price: Number(data.price) || 0,
+    ...(typeof data.discountPrice === 'number' && data.discountPrice >= 0
+      ? { discountPrice: data.discountPrice }
+      : {}),
+    stock: Number.isInteger(Number(data.stock)) ? Math.max(0, Number(data.stock)) : 0,
+    description: typeof data.description === 'string' ? data.description : '',
+    ...(typeof data.imageUrl === 'string' && data.imageUrl.trim()
+      ? { imageUrl: data.imageUrl }
+      : {}),
+    ...(images && images.length > 0 ? { images } : {}),
+    ...(typeof data.svgKey === 'string' && data.svgKey.trim() ? { svgKey: data.svgKey } : {}),
+    sizes: sizes.length > 0 ? sizes : ['Standard'],
+    colors: colors.length > 0 ? colors : ['Default'],
+    variants: variants.length > 0 ? variants : ['Default'],
+    featured: Boolean(data.featured),
+    active: data.active !== false,
+    createdAt: toIsoTime(data.createdAt),
+    updatedAt: toIsoTime(data.updatedAt),
+  };
+}
+
+function mapSettingsDoc(data: Record<string, unknown>): StoreSettings {
+  return {
+    storeName:
+      typeof data.storeName === 'string' && data.storeName.trim()
+        ? data.storeName.trim()
+        : 'DreamMart',
+    ...(typeof data.storeLogoUrl === 'string' && data.storeLogoUrl.trim()
+      ? { storeLogoUrl: data.storeLogoUrl.trim() }
+      : {}),
+    ...(typeof data.storeContactNumber === 'string' && data.storeContactNumber.trim()
+      ? { storeContactNumber: data.storeContactNumber.trim() }
+      : {}),
+    ...(typeof data.storeAddress === 'string' && data.storeAddress.trim()
+      ? { storeAddress: data.storeAddress.trim() }
+      : {}),
+    ...(typeof data.facebookUrl === 'string' && data.facebookUrl.trim()
+      ? { facebookUrl: data.facebookUrl.trim() }
+      : {}),
+    ...(typeof data.instagramUrl === 'string' && data.instagramUrl.trim()
+      ? { instagramUrl: data.instagramUrl.trim() }
+      : {}),
+    ...(typeof data.youtubeUrl === 'string' && data.youtubeUrl.trim()
+      ? { youtubeUrl: data.youtubeUrl.trim() }
+      : {}),
+    whatsappNumber:
+      typeof data.whatsappNumber === 'string' && data.whatsappNumber.trim()
+        ? data.whatsappNumber.trim()
+        : DEFAULT_WHATSAPP_NUMBER,
+    insideDhakaCharge:
+      typeof data.insideDhakaCharge === 'number'
+        ? data.insideDhakaCharge
+        : DEFAULT_DELIVERY_CHARGES.inside_dhaka,
+    subDhakaCharge:
+      typeof data.subDhakaCharge === 'number'
+        ? data.subDhakaCharge
+        : DEFAULT_DELIVERY_CHARGES.sub_dhaka,
+    outsideDhakaCharge:
+      typeof data.outsideDhakaCharge === 'number'
+        ? data.outsideDhakaCharge
+        : DEFAULT_DELIVERY_CHARGES.outside_dhaka,
+    returnPolicyRule1:
+      typeof data.returnPolicyRule1 === 'string'
+        ? data.returnPolicyRule1
+        : DEFAULT_RETURN_POLICY_RULES.rule1,
+    returnPolicyRule2:
+      typeof data.returnPolicyRule2 === 'string'
+        ? data.returnPolicyRule2
+        : DEFAULT_RETURN_POLICY_RULES.rule2,
+    returnPolicyRule3:
+      typeof data.returnPolicyRule3 === 'string'
+        ? data.returnPolicyRule3
+        : DEFAULT_RETURN_POLICY_RULES.rule3,
+    orderContactInfo:
+      typeof data.orderContactInfo === 'string' ? data.orderContactInfo : 'Daily 10:00 AM – 10:00 PM',
+    updatedAt: toIsoTime(data.updatedAt),
+  };
+}
+
+export interface CloudCatalogSnapshot {
+  products: Product[];
+  settings: StoreSettings | null;
+  hasCloudData: boolean;
+}
+
+export function subscribeToCloudCatalog(
+  onUpdate: (snapshot: CloudCatalogSnapshot) => void
+): () => void {
+  let latestProducts: Product[] = [];
+  let productsSnapReady = false;
+  let hasAnyCloudProducts = false;
+
+  let latestSettings: StoreSettings | null = null;
+  let settingsSnapReady = false;
+  let hasCloudSettings = false;
+
+  const emitIfReady = () => {
+    if (!productsSnapReady && !settingsSnapReady) return;
+    onUpdate({
+      products: latestProducts,
+      settings: latestSettings,
+      hasCloudData: hasAnyCloudProducts || hasCloudSettings,
+    });
+  };
+
+  const unsubProducts = onSnapshot(
+    collection(db, 'products'),
+    (snap) => {
+      productsSnapReady = true;
+      hasAnyCloudProducts = snap.size > 0;
+      const mapped = snap.docs.map((d) => ({
+        product: mapProductDoc(d.id, d.data() as Record<string, unknown>),
+        sortTs: toMillis(d.data()?.createdAt),
+      }));
+      mapped.sort((a, b) => b.sortTs - a.sortTs);
+      latestProducts = mapped.map((m) => m.product);
+      emitIfReady();
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'products');
+    }
+  );
+
+  const unsubSettings = onSnapshot(
+    doc(db, 'settings', 'store'),
+    (snap) => {
+      settingsSnapReady = true;
+      hasCloudSettings = snap.exists();
+      latestSettings = snap.exists()
+        ? mapSettingsDoc(snap.data() as Record<string, unknown>)
+        : null;
+      emitIfReady();
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, 'settings/store');
+    }
+  );
+
+  return () => {
+    unsubProducts();
+    unsubSettings();
+  };
+}
+
+export async function verifyUserIsCloudAdmin(user: User | null): Promise<boolean> {
+  if (!user || !user.emailVerified) return false;
+  if (user.email === ADMIN_EMAIL) return true;
+  try {
+    const adminDoc = await getDoc(doc(db, 'admins', user.uid));
+    return adminDoc.exists();
+  } catch {
+    return false;
+  }
+}
+
+export async function connectCloudAdminWithGoogle(): Promise<User> {
+  let current = auth.currentUser;
+  if (!current || !current.emailVerified) {
+    const cred = await signInWithPopup(auth, googleProvider);
+    current = cred.user;
+  }
+  const authorized = await verifyUserIsCloudAdmin(current);
+  if (!authorized) {
+    const signedEmail = current?.email || 'this Google account';
+    await signOut(auth).catch(() => undefined);
+    throw new Error(
+      `${signedEmail} is not authorized as a store administrator. Please sign in with ${ADMIN_EMAIL} to save changes permanently.`
+    );
+  }
+  return current;
+}
+
+export async function disconnectCloudAdmin(): Promise<void> {
+  await signOut(auth).catch(() => undefined);
+}
+
+export interface ProductSaveInput {
+  name: string;
+  nameEn?: string;
+  sku: string;
+  category: ProductCategory;
+  subcategory?: string;
+  badge?: string;
+  price: number;
+  discountPrice?: number;
+  stock: number;
+  description: string;
+  imageUrl?: string;
+  images?: string[];
+  svgKey?: string;
+  sizes?: string[];
+  colors?: string[];
+  featured?: boolean;
+  active: boolean;
+}
+
+function buildSanitizedCreateDoc(input: ProductSaveInput): Record<string, unknown> {
+  const name = input.name.trim().slice(0, BLUEPRINT_LIMITS.PRODUCT_NAME_MAX);
+  const nameEn = (input.nameEn || name).trim().slice(0, BLUEPRINT_LIMITS.PRODUCT_NAME_MAX);
+  const sku = input.sku.trim().slice(0, BLUEPRINT_LIMITS.SKU_MAX);
+  const category = (FIXED_CATEGORIES as string[]).includes(input.category)
+    ? input.category
+    : normalizeCategoryKey(String(input.category || ''));
+  const subcategory = (input.subcategory || '').trim().slice(0, BLUEPRINT_LIMITS.SUBCATEGORY_MAX);
+  const badge = (input.badge || '').trim().slice(0, BLUEPRINT_LIMITS.BADGE_MAX);
+  const description = input.description.trim().slice(0, BLUEPRINT_LIMITS.DESCRIPTION_MAX);
+  const price = Math.max(0, Math.min(10000000, Number(input.price) || 0));
+  const stock = Math.max(0, Math.min(100000, Math.trunc(Number(input.stock) || 0)));
+
+  const rawImages = Array.isArray(input.images)
+    ? input.images
+    : input.imageUrl
+    ? [input.imageUrl]
+    : [];
+  const cleanImages = Array.from(
+    new Set(
+      rawImages
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter((u) => u.length > 0 && isSafeImageReference(u))
+    )
+  ).slice(0, BLUEPRINT_LIMITS.PRODUCT_IMAGES_MAX);
+
+  const sizes = (input.sizes || ['Standard'])
+    .map((s) => s.trim().slice(0, 40))
+    .filter(Boolean)
+    .slice(0, BLUEPRINT_LIMITS.VARIANTS_MAX);
+  const colors = (input.colors || ['Default'])
+    .map((c) => c.trim().slice(0, 40))
+    .filter(Boolean)
+    .slice(0, BLUEPRINT_LIMITS.VARIANTS_MAX);
+
+  const docData: Record<string, unknown> = {
+    name,
+    nameEn,
+    sku,
+    category,
+    price,
+    stock,
+    description,
+    sizes: sizes.length > 0 ? sizes : ['Standard'],
+    colors: colors.length > 0 ? colors : ['Default'],
+    variants: colors.length > 0 ? colors : ['Default'],
+    featured: Boolean(input.featured),
+    active: input.active !== false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (subcategory) docData.subcategory = subcategory;
+  if (badge) docData.badge = badge;
+  if (
+    typeof input.discountPrice === 'number' &&
+    Number.isFinite(input.discountPrice) &&
+    input.discountPrice >= 0 &&
+    input.discountPrice < price
+  ) {
+    docData.discountPrice = input.discountPrice;
+  }
+  if (cleanImages.length > 0) {
+    docData.imageUrl = cleanImages[0];
+    docData.images = cleanImages;
+  } else if (input.svgKey && input.svgKey.trim()) {
+    docData.svgKey = input.svgKey.trim().slice(0, 40);
+  } else {
+    docData.svgKey = 'textile';
+  }
+
+  return docData;
+}
+
+export async function createCloudProduct(
+  input: ProductSaveInput,
+  explicitId?: string
+): Promise<string> {
+  await connectCloudAdminWithGoogle();
+  const productId =
+    explicitId && BLUEPRINT_LIMITS.ID_PATTERN.test(explicitId)
+      ? explicitId
+      : `prod-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const payload = buildSanitizedCreateDoc(input);
+  const path = `products/${productId}`;
+  try {
+    await setDoc(doc(db, 'products', productId), payload);
+    return productId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCloudProduct(
+  productId: string,
+  input: ProductSaveInput
+): Promise<void> {
+  await connectCloudAdminWithGoogle();
+  if (!BLUEPRINT_LIMITS.ID_PATTERN.test(productId)) {
+    throw new Error('Invalid product ID.');
+  }
+
+  const ref = doc(db, 'products', productId);
+  const path = `products/${productId}`;
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      const createPayload = buildSanitizedCreateDoc(input);
+      await setDoc(ref, createPayload);
+      return;
+    }
+
+    const base = buildSanitizedCreateDoc(input);
+    const updatePayload: Record<string, unknown> = {
+      name: base.name,
+      nameEn: base.nameEn,
+      sku: base.sku,
+      category: base.category,
+      price: base.price,
+      stock: base.stock,
+      description: base.description,
+      sizes: base.sizes,
+      colors: base.colors,
+      variants: base.variants,
+      featured: base.featured,
+      active: base.active,
+      subcategory: 'subcategory' in base ? base.subcategory : deleteField(),
+      badge: 'badge' in base ? base.badge : deleteField(),
+      discountPrice: 'discountPrice' in base ? base.discountPrice : deleteField(),
+      imageUrl: 'imageUrl' in base ? base.imageUrl : deleteField(),
+      images: 'images' in base ? base.images : deleteField(),
+      svgKey: 'svgKey' in base ? base.svgKey : deleteField(),
+      updatedAt: serverTimestamp(),
+    };
+
+    await updateDoc(ref, updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudProduct(productId: string): Promise<void> {
+  await connectCloudAdminWithGoogle();
+  if (!BLUEPRINT_LIMITS.ID_PATTERN.test(productId)) {
+    throw new Error('Invalid product ID.');
+  }
+  const path = `products/${productId}`;
+  try {
+    await deleteDoc(doc(db, 'products', productId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function seedCloudCatalog(extraProducts: Product[] = []): Promise<number> {
+  await connectCloudAdminWithGoogle();
+
+  const mergedById = new Map<string, Product>();
+  for (const item of INITIAL_CATALOG) {
+    mergedById.set(item.id, item);
+  }
+  for (const extra of extraProducts) {
+    if (extra.id && BLUEPRINT_LIMITS.ID_PATTERN.test(extra.id) && !mergedById.has(extra.id)) {
+      mergedById.set(extra.id, extra);
+    }
+  }
+
+  const allItems = Array.from(mergedById.values());
+  const existingSnap = await getDocs(collection(db, 'products')).catch((error) =>
+    handleFirestoreError(error, OperationType.LIST, 'products')
+  );
+  const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+
+  // Commit in batches of 400 (supports unlimited products cleanly)
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < allItems.length; i += CHUNK_SIZE) {
+    const slice = allItems.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const item of slice) {
+      const ref = doc(db, 'products', item.id);
+      const createData = buildSanitizedCreateDoc(item);
+      if (existingIds.has(item.id)) {
+        const { createdAt: _ignore, ...rest } = createData;
+        batch.update(ref, { ...rest, updatedAt: serverTimestamp() });
+      } else {
+        batch.set(ref, createData);
+      }
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'products');
+    }
+  }
+
+  const settingsRef = doc(db, 'settings', 'store');
+  const settingsSnap = await getDoc(settingsRef).catch(() => null);
+  if (!settingsSnap || !settingsSnap.exists()) {
+    await saveCloudStoreSettings({
+      storeName: 'DreamMart',
+      storeAddress: 'Dhaka, Bangladesh',
+      whatsappNumber: DEFAULT_WHATSAPP_NUMBER,
+      insideDhakaCharge: DEFAULT_DELIVERY_CHARGES.inside_dhaka,
+      subDhakaCharge: DEFAULT_DELIVERY_CHARGES.sub_dhaka,
+      outsideDhakaCharge: DEFAULT_DELIVERY_CHARGES.outside_dhaka,
+      returnPolicyRule1: DEFAULT_RETURN_POLICY_RULES.rule1,
+      returnPolicyRule2: DEFAULT_RETURN_POLICY_RULES.rule2,
+      returnPolicyRule3: DEFAULT_RETURN_POLICY_RULES.rule3,
+      orderContactInfo: 'Daily 10:00 AM – 10:00 PM',
+    });
+  }
+
+  return allItems.length;
+}
+
+export async function saveCloudStoreSettings(settings: Omit<StoreSettings, 'updatedAt'>): Promise<void> {
+  await connectCloudAdminWithGoogle();
+
+  const cleanSettings: Record<string, unknown> = {
+    storeName: (settings.storeName || 'DreamMart').trim().slice(0, 100) || 'DreamMart',
+    whatsappNumber: settings.whatsappNumber.trim().slice(0, 20),
+    insideDhakaCharge: Math.max(0, Math.min(50000, Number(settings.insideDhakaCharge) || 0)),
+    subDhakaCharge: Math.max(
+      0,
+      Math.min(50000, Number(settings.subDhakaCharge ?? DEFAULT_DELIVERY_CHARGES.sub_dhaka))
+    ),
+    outsideDhakaCharge: Math.max(0, Math.min(50000, Number(settings.outsideDhakaCharge) || 0)),
+    returnPolicyRule1: (settings.returnPolicyRule1 || DEFAULT_RETURN_POLICY_RULES.rule1)
+      .trim()
+      .slice(0, BLUEPRINT_LIMITS.POLICY_RULE_MAX),
+    returnPolicyRule2: (settings.returnPolicyRule2 || DEFAULT_RETURN_POLICY_RULES.rule2)
+      .trim()
+      .slice(0, BLUEPRINT_LIMITS.POLICY_RULE_MAX),
+    returnPolicyRule3: (settings.returnPolicyRule3 || DEFAULT_RETURN_POLICY_RULES.rule3)
+      .trim()
+      .slice(0, BLUEPRINT_LIMITS.POLICY_RULE_MAX),
+    orderContactInfo: (settings.orderContactInfo || '').trim().slice(0, BLUEPRINT_LIMITS.CONTACT_INFO_MAX),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (settings.storeLogoUrl && isSafeImageReference(settings.storeLogoUrl)) {
+    cleanSettings.storeLogoUrl = settings.storeLogoUrl.trim();
+  }
+  if (settings.storeContactNumber && settings.storeContactNumber.trim()) {
+    cleanSettings.storeContactNumber = settings.storeContactNumber
+      .trim()
+      .slice(0, BLUEPRINT_LIMITS.PHONE_MAX);
+  }
+  if (settings.storeAddress && settings.storeAddress.trim()) {
+    cleanSettings.storeAddress = settings.storeAddress.trim().slice(0, BLUEPRINT_LIMITS.ADDRESS_MAX);
+  }
+  if (settings.facebookUrl && isSafeSocialUrl(settings.facebookUrl)) {
+    cleanSettings.facebookUrl = settings.facebookUrl.trim();
+  }
+  if (settings.instagramUrl && isSafeSocialUrl(settings.instagramUrl)) {
+    cleanSettings.instagramUrl = settings.instagramUrl.trim();
+  }
+  if (settings.youtubeUrl && isSafeSocialUrl(settings.youtubeUrl)) {
+    cleanSettings.youtubeUrl = settings.youtubeUrl.trim();
+  }
+
+  try {
+    await setDoc(doc(db, 'settings', 'store'), cleanSettings);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'settings/store');
+  }
+}
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(timeoutMessage));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const [header, b64] = dataUrl.split(',');
+  const mimeMatch = /^data:([^;]+);base64$/i.exec(header || '');
+  const mime = mimeMatch?.[1] || 'image/jpeg';
+  const binary = atob(b64 || '');
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+function estimateDataUrlBinaryBytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx < 0) return dataUrl.length;
+  const b64Len = dataUrl.length - commaIdx - 1;
+  return Math.floor((b64Len * 3) / 4);
+}
+
+async function decodeImageSource(
+  file: File
+): Promise<{
+  width: number;
+  height: number;
+  draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
+  cleanup: () => void;
+}> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await withTimeout(
+        createImageBitmap(file),
+        10000,
+        `Timed out while reading "${file.name}". Please choose a standard JPG, PNG, or WEBP image.`
+      );
+      return {
+        width: bitmap.width || 1,
+        height: bitmap.height || 1,
+        draw: (ctx, w, h) => ctx.drawImage(bitmap, 0, 0, w, h),
+        cleanup: () => bitmap.close?.(),
+      };
+    } catch {
+      // Fall through to HTMLImageElement decoder
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await withTimeout(
+      new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () =>
+          reject(
+            new Error(
+              `Could not read "${file.name}". Please use a valid JPG, PNG, or WEBP image.`
+            )
+          );
+        el.src = objectUrl;
+      }),
+      10000,
+      `Timed out while decoding "${file.name}". Please try a smaller or different image.`
+    );
+    return {
+      width: img.naturalWidth || img.width || 1,
+      height: img.naturalHeight || img.height || 1,
+      draw: (ctx, w, h) => ctx.drawImage(img, 0, 0, w, h),
+      cleanup: () => URL.revokeObjectURL(objectUrl),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    throw err;
+  }
+}
+
+export interface OptimizedImageResult {
+  url: string;
+  kbSize: number;
+  viaCloudStorage: boolean;
+}
+
+const TARGET_BINARY_MAX_BYTES = 98 * 1024; // ~98 KB binary (~131 KB data URL, inside 150 KB rule bound)
+const TARGET_BINARY_IDEAL_MIN_BYTES = 50 * 1024; // ~50 KB lower target for crisp clarity
+
+async function optimizeImageToTargetRange(file: File): Promise<{
+  dataUrl: string;
+  blob: Blob;
+  binaryBytes: number;
+}> {
+  const decoded = await decodeImageSource(file);
+  try {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Browser canvas image optimizer is unavailable.');
+    }
+
+    const dimensionCaps = [1024, 820, 660, 520, 400];
+    const qualitySteps = [0.84, 0.74, 0.64, 0.54, 0.44, 0.36];
+
+    let bestCandidate: { dataUrl: string; binaryBytes: number } | null = null;
+
+    for (const cap of dimensionCaps) {
+      const longestEdge = Math.max(decoded.width, decoded.height, 1);
+      const scale = Math.min(1, cap / longestEdge);
+      const targetW = Math.max(1, Math.round(decoded.width * scale));
+      const targetH = Math.max(1, Math.round(decoded.height * scale));
+
+      canvas.width = targetW;
+      canvas.height = targetH;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, targetW, targetH);
+      decoded.draw(ctx, targetW, targetH);
+
+      for (const mime of ['image/webp', 'image/jpeg'] as const) {
+        for (const q of qualitySteps) {
+          const dataUrl = canvas.toDataURL(mime, q);
+          if (mime === 'image/webp' && !dataUrl.startsWith('data:image/webp')) {
+            continue;
+          }
+          const binaryBytes = estimateDataUrlBinaryBytes(dataUrl);
+          if (!bestCandidate || binaryBytes < bestCandidate.binaryBytes) {
+            bestCandidate = { dataUrl, binaryBytes };
+          }
+          // Stop early as soon as clarity is crisp in the 50 KB – 98 KB target range
+          // (or already <= 98 KB on the highest quality pass for small photos)
+          if (
+            binaryBytes <= TARGET_BINARY_MAX_BYTES &&
+            dataUrl.length <= BLUEPRINT_LIMITS.IMAGE_URL_MAX - 5000
+          ) {
+            if (binaryBytes >= TARGET_BINARY_IDEAL_MIN_BYTES || q >= 0.8) {
+              return {
+                dataUrl,
+                blob: dataUrlToBlob(dataUrl),
+                binaryBytes,
+              };
+            }
+            return {
+              dataUrl,
+              blob: dataUrlToBlob(dataUrl),
+              binaryBytes,
+            };
+          }
+        }
+      }
+    }
+
+    if (
+      bestCandidate &&
+      bestCandidate.dataUrl.length <= BLUEPRINT_LIMITS.IMAGE_URL_MAX
+    ) {
+      return {
+        dataUrl: bestCandidate.dataUrl,
+        blob: dataUrlToBlob(bestCandidate.dataUrl),
+        binaryBytes: bestCandidate.binaryBytes,
+      };
+    }
+
+    throw new Error(
+      `"${file.name}" could not be compressed under 100 KB. Please choose a clearer or smaller image.`
+    );
+  } finally {
+    decoded.cleanup();
+  }
+}
+
+export async function uploadPermanentProductImageWithMeta(
+  file: File,
+  folderPath = 'products'
+): Promise<OptimizedImageResult> {
+  if (file.size > 25 * 1024 * 1024) {
+    throw new Error(`"${file.name}" exceeds the 25 MB input limit.`);
+  }
+  if (file.type && !file.type.startsWith('image/')) {
+    throw new Error(`"${file.name}" is not a supported image file.`);
+  }
+
+  // Always optimize client-side into ~50-100 KB FIRST so uploads never stall on multi-MB HD photos
+  const optimized = await optimizeImageToTargetRange(file);
+  const kbSize = Math.max(1, Math.round(optimized.binaryBytes / 1024));
+  const ext = optimized.blob.type.includes('webp') ? 'webp' : 'jpg';
+  const baseName = file.name.replace(/\.[^.]+$/, '') || 'product-image';
+
+  try {
+    // Fast bounded upload attempt to Firebase Storage; falls back cleanly to optimized Firestore image
+    const cloudUrl = await withTimeout(
+      uploadImageToStorage(optimized.blob, folderPath, `${baseName}.${ext}`),
+      3500,
+      'Cloud Storage timeout'
+    );
+    if (cloudUrl && cloudUrl.length <= BLUEPRINT_LIMITS.IMAGE_URL_MAX) {
+      return { url: cloudUrl, kbSize, viaCloudStorage: true };
+    }
+  } catch {
+    // Storage unavailable or timed out: use optimized <=100 KB image stored directly in Firestore
+  }
+
+  return { url: optimized.dataUrl, kbSize, viaCloudStorage: false };
+}
+
+export async function uploadPermanentProductImage(
+  file: File,
+  folderPath = 'products'
+): Promise<string> {
+  const result = await uploadPermanentProductImageWithMeta(file, folderPath);
+  return result.url;
+}
+
+export async function fetchCloudProductReviews(productId: string): Promise<Review[]> {
+  if (!BLUEPRINT_LIMITS.ID_PATTERN.test(productId)) return [];
+  const path = `products/${productId}/reviews`;
+  try {
+    const q = query(collection(db, 'products', productId, 'reviews'), orderBy('createdAt', 'desc'));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: d.id,
+        productId,
+        userId: typeof data.userId === 'string' ? data.userId : 'guest',
+        authorName: typeof data.authorName === 'string' ? data.authorName : 'Customer',
+        rating: Number(data.rating) || 5,
+        comment: typeof data.comment === 'string' ? data.comment : '',
+        createdAt: toIsoTime(data.createdAt),
+        updatedAt: toIsoTime(data.updatedAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function submitCloudProductReview(
+  productId: string,
+  authorName: string,
+  rating: number,
+  comment: string
+): Promise<Review> {
+  if (!BLUEPRINT_LIMITS.ID_PATTERN.test(productId)) {
+    throw new Error('Invalid product ID.');
+  }
+  const cleanAuthor = authorName.trim().slice(0, BLUEPRINT_LIMITS.AUTHOR_NAME_MAX);
+  const cleanComment = comment.trim().slice(0, BLUEPRINT_LIMITS.REVIEW_COMMENT_MAX);
+  const cleanRating = Math.min(5, Math.max(1, Math.trunc(Number(rating) || 5)));
+  const reviewId = `rev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const userId =
+    auth.currentUser && auth.currentUser.emailVerified && BLUEPRINT_LIMITS.ID_PATTERN.test(auth.currentUser.uid)
+      ? auth.currentUser.uid
+      : 'guest';
+
+  const path = `products/${productId}/reviews/${reviewId}`;
+  try {
+    await setDoc(doc(db, 'products', productId, 'reviews', reviewId), {
+      productId,
+      userId,
+      authorName: cleanAuthor,
+      rating: cleanRating,
+      comment: cleanComment,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      id: reviewId,
+      productId,
+      userId,
+      authorName: cleanAuthor,
+      rating: cleanRating,
+      comment: cleanComment,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}

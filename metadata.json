@@ -1,0 +1,6 @@
+{
+  "name": "DreamMart — Curated WhatsApp-First Lifestyle Store",
+  "description": "Shop 13 curated fashion, winter, home, electronics, and gift categories with instant WhatsApp ordering and nationwide cash-on-delivery across Bangladesh.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

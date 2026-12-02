@@ -1,0 +1,888 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Bell, ShieldCheck, X } from 'lucide-react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
+import { INITIAL_CATALOG } from './data/seedCatalog';
+import {
+  CartItem,
+  CATEGORY_LABELS,
+  FIXED_CATEGORIES,
+  LocalOrderStatus,
+  LocalWhatsAppDraft,
+  normalizeCategoryKey,
+  Product,
+  ProductCategory,
+  RETURN_POLICY_STATEMENT_BN,
+  StoreSettings,
+} from './types/ecommerce';
+import { containsBengaliScript } from './utils/formatters';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { AppView, Header } from './components/Header';
+import { StorefrontView } from './components/StorefrontView';
+import { ProductDetailModal } from './components/ProductDetailModal';
+import { QuickViewModal } from './components/QuickViewModal';
+import { CartCheckoutDrawer } from './components/CartCheckoutDrawer';
+import { WishlistView } from './components/WishlistView';
+import { OrderTrackingView } from './components/OrderTrackingView';
+import { AdminLoginView } from './components/AdminLoginView';
+import { AdminPanelView } from './components/AdminPanelView';
+import { subscribeToCloudCatalog } from './services/firestoreCatalog';
+
+function isAdminPath(pathname: string): boolean {
+  return pathname === '/admin' || pathname.startsWith('/admin/');
+}
+
+function isSafeExternalUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function normalizeProductToEnglish(id: string, raw: Omit<Product, 'id'>): Product {
+  const normalizedCategory = normalizeCategoryKey(String(raw.category || ''));
+  const seedMatch =
+    INITIAL_CATALOG.find((s) => s.id === id) ||
+    INITIAL_CATALOG.find((s) => s.category === normalizedCategory);
+
+  const displayName =
+    containsBengaliScript(raw.name) && raw.nameEn
+      ? raw.nameEn
+      : containsBengaliScript(raw.name) && seedMatch
+      ? seedMatch.name
+      : raw.name;
+
+  const displayDescription = containsBengaliScript(raw.description)
+    ? seedMatch?.description || `${displayName} in ${CATEGORY_LABELS[normalizedCategory]}.`
+    : raw.description;
+
+  const cleanColors =
+    Array.isArray(raw.colors) && raw.colors.some((c) => containsBengaliScript(c))
+      ? seedMatch?.colors || ['Standard']
+      : raw.colors;
+
+  const cleanVariants =
+    Array.isArray(raw.variants) && raw.variants.some((v) => containsBengaliScript(v))
+      ? seedMatch?.variants || ['Standard']
+      : raw.variants;
+
+  return {
+    id,
+    ...raw,
+    name: displayName,
+    description: displayDescription,
+    colors: cleanColors,
+    variants: cleanVariants,
+    category: normalizedCategory,
+  };
+}
+
+function MainApp() {
+  const [pathname, setPathname] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+  const onAdminRoute = isAdminPath(pathname);
+
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminProducts, setAdminProducts] = useState<Product[]>([]);
+  const [cloudHasData, setCloudHasData] = useState(false);
+
+  const [activeView, setActiveView] = useState<AppView>('storefront');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<ProductCategory | 'all'>('all');
+  const [products, setProducts] = useState<Product[]>(INITIAL_CATALOG);
+  const [productsLoading, setProductsLoading] = useState(true);
+  const [storeSettings, setStoreSettings] = useState<StoreSettings | null>(null);
+  const [ratingsMap, setRatingsMap] = useState<
+    Record<string, { avg: number; count: number }>
+  >({});
+
+  // Browser-persisted Guest Wishlist
+  const [wishlistIds, setWishlistIds] = useState<Set<string>>(() => {
+    try {
+      const saved = localStorage.getItem('dreammart_wishlist_v1');
+      if (!saved) return new Set();
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) {
+        return new Set(parsed.filter((id): id is string => typeof id === 'string'));
+      }
+      return new Set();
+    } catch {
+      return new Set();
+    }
+  });
+
+  // Browser-persisted Guest Shopping Bag
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('dreammart_cart_v2');
+      if (!saved) return [];
+      const parsed = JSON.parse(saved) as Partial<CartItem>[];
+      return parsed
+        .filter((i): i is CartItem => Boolean(i.product && i.quantity))
+        .map((i) => ({
+          product: normalizeProductToEnglish(i.product!.id, i.product!),
+          quantity: i.quantity!,
+          variant: i.variant || 'Default',
+          size: i.size || i.product!.sizes?.[0] || 'Standard',
+          color:
+            i.color ||
+            i.product!.colors?.[0] ||
+            i.product!.variants?.[0] ||
+            'Default',
+        }));
+    } catch {
+      return [];
+    }
+  });
+
+  // Browser-persisted WhatsApp Order Handoff Drafts (Zero database order processing)
+  const [localDrafts, setLocalDrafts] = useState<LocalWhatsAppDraft[]>(() => {
+    try {
+      const saved = localStorage.getItem('dreammart_wa_drafts_v1');
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [cartOpen, setCartOpen] = useState(false);
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(null);
+  const [deepLinkChecked, setDeepLinkChecked] = useState(false);
+  const [toast, setToast] = useState<{ title: string; body: string } | null>(null);
+
+  // Sync browser history navigation (/ vs /admin)
+  useEffect(() => {
+    const handlePopState = () => {
+      setPathname(window.location.pathname);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigatePath = useCallback((nextPath: string) => {
+    if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+      setPathname(nextPath);
+      setCartOpen(false);
+      setSelectedProduct(null);
+      setQuickViewProduct(null);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'dreammart_wishlist_v1',
+        JSON.stringify(Array.from(wishlistIds))
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [wishlistIds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('dreammart_cart_v2', JSON.stringify(cart));
+    } catch {
+      // ignore storage errors
+    }
+  }, [cart]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('dreammart_wa_drafts_v1', JSON.stringify(localDrafts));
+    } catch {
+      // ignore storage errors
+    }
+  }, [localDrafts]);
+
+  // Subscribe to permanent Firebase Firestore catalog & settings in real time
+  useEffect(() => {
+    let active = true;
+    let cloudAuthoritative = false;
+
+    const applyProductList = (allProducts: Product[]) => {
+      if (!active) return;
+      const normalizedAll = allProducts.map((item) =>
+        normalizeProductToEnglish(item.id, item)
+      );
+      const activeOnly = normalizedAll.filter((p) => p.active);
+      setAdminProducts(normalizedAll);
+      setProducts(activeOnly);
+
+      const byId = new Map(activeOnly.map((p) => [p.id, p]));
+      setCart((prev) =>
+        prev
+          .map((item) => {
+            const latest = byId.get(item.product.id);
+            if (!latest) return item;
+            return {
+              ...item,
+              product: latest,
+              quantity:
+                latest.stock > 0 ? Math.min(item.quantity, latest.stock) : item.quantity,
+            };
+          })
+          .filter((item) => item.quantity > 0)
+      );
+    };
+
+    const unsubFirestore = subscribeToCloudCatalog((snapshot) => {
+      if (!active) return;
+      if (snapshot.hasCloudData) {
+        cloudAuthoritative = true;
+        setCloudHasData(true);
+        applyProductList(snapshot.products);
+        if (snapshot.settings) {
+          setStoreSettings(snapshot.settings);
+        }
+        setProductsLoading(false);
+      } else {
+        setCloudHasData(false);
+        setProductsLoading(false);
+      }
+    });
+
+    // Load initial ratings summary and fallback catalog only when cloud is empty
+    const loadFallbackMetadata = async () => {
+      try {
+        const res = await fetch('/api/catalog');
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as {
+          products?: Product[];
+          settings?: StoreSettings | null;
+          ratingsMap?: Record<string, { avg: number; count: number }>;
+        };
+        if (data.ratingsMap && typeof data.ratingsMap === 'object') {
+          setRatingsMap(data.ratingsMap);
+        }
+        if (!cloudAuthoritative && Array.isArray(data.products)) {
+          applyProductList(data.products);
+        }
+        if (!cloudAuthoritative && data.settings) {
+          setStoreSettings(data.settings);
+        }
+      } catch {
+        // ignore fallback fetch errors
+      } finally {
+        if (active) setProductsLoading(false);
+      }
+    };
+
+    void loadFallbackMetadata();
+
+    return () => {
+      active = false;
+      unsubFirestore();
+    };
+  }, []);
+
+  // Open product modal automatically when visiting a shared ?product=<id> link
+  useEffect(() => {
+    if (deepLinkChecked || productsLoading || products.length === 0) return;
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const sharedProductId = params.get('product');
+      if (sharedProductId) {
+        const match = products.find((p) => p.id === sharedProductId && p.active);
+        if (match) {
+          setSelectedProduct(match);
+        }
+      }
+    }
+    setDeepLinkChecked(true);
+  }, [deepLinkChecked, productsLoading, products]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 5000);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const handleHeaderSearchChange = useCallback((query: string) => {
+    setSearchQuery(query);
+    if (query.trim().length > 0) {
+      setActiveView('storefront');
+    }
+  }, []);
+
+  const handleOpenProduct = useCallback((prod: Product) => {
+    setSelectedProduct(prod);
+    if (typeof window !== 'undefined') {
+      const nextUrl = `${window.location.pathname}?product=${encodeURIComponent(prod.id)}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, []);
+
+  const handleCloseProduct = useCallback(() => {
+    setSelectedProduct(null);
+    if (typeof window !== 'undefined' && window.location.search.includes('product=')) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
+
+  const handleFooterCategorySelect = useCallback((cat: ProductCategory | 'all') => {
+    setSelectedCategory(cat);
+    setActiveView('storefront');
+    setTimeout(() => {
+      document.getElementById('catalog-section')?.scrollIntoView({ behavior: 'smooth' });
+    }, 60);
+  }, []);
+
+  const refreshAdminCatalog = useCallback(async () => {
+    // Firestore onSnapshot keeps adminProducts and storefront catalog synced automatically.
+  }, []);
+
+  const handlePasswordLogin = useCallback(async (password: string) => {
+    const res = await fetch('/api/admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: password.trim() }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      token?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.token) {
+      throw new Error(
+        data.error || 'Incorrect administrator password. Please try again.'
+      );
+    }
+    setAdminToken(data.token);
+  }, []);
+
+  const handleAdminSignOut = useCallback(() => {
+    setAdminToken(null);
+  }, []);
+
+  const handleToggleWishlist = useCallback((productId: string) => {
+    setWishlistIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(productId)) {
+        next.delete(productId);
+        setToast({
+          title: 'Removed from Wishlist',
+          body: 'Item has been removed from your saved wishlist.',
+        });
+      } else {
+        next.add(productId);
+        setToast({
+          title: 'Saved to Wishlist',
+          body: 'Item bookmarked in your browser for quick access.',
+        });
+      }
+      return next;
+    });
+  }, []);
+
+  const handleAddToCart = useCallback(
+    (
+      product: Product,
+      size?: string,
+      color?: string,
+      qty = 1,
+      openCheckout = true
+    ) => {
+      if (product.stock <= 0 || qty <= 0) {
+        setToast({
+          title: 'Out of Stock',
+          body: `${product.name} is currently out of stock.`,
+        });
+        return;
+      }
+      const chosenSize = size || product.sizes?.[0] || 'Standard';
+      const chosenColor =
+        color || product.colors?.[0] || product.variants?.[0] || 'Default';
+      setCart((prev) => {
+        const idx = prev.findIndex(
+          (i) =>
+            i.product.id === product.id &&
+            i.size === chosenSize &&
+            i.color === chosenColor
+        );
+        if (idx >= 0) {
+          const updated = [...prev];
+          const nextQty = Math.min(product.stock, updated[idx].quantity + qty);
+          updated[idx] = { ...updated[idx], product, quantity: nextQty };
+          return updated;
+        }
+        return [
+          ...prev,
+          {
+            product,
+            variant: `${chosenSize} / ${chosenColor}`,
+            size: chosenSize,
+            color: chosenColor,
+            quantity: Math.max(1, Math.min(product.stock, qty)),
+          },
+        ];
+      });
+      if (openCheckout) {
+        setCartOpen(true);
+      } else {
+        setToast({
+          title: 'Added to Shopping Bag',
+          body: `${product.name} has been added to your bag.`,
+        });
+      }
+    },
+    []
+  );
+
+  const handleUpdateCartQty = useCallback(
+    (productId: string, size: string, color: string, delta: number) => {
+      setCart((prev) =>
+        prev
+          .map((item) => {
+            if (
+              item.product.id !== productId ||
+              item.size !== size ||
+              item.color !== color
+            ) {
+              return item;
+            }
+            const nextQty = item.quantity + delta;
+            if (nextQty <= 0) return null;
+            return {
+              ...item,
+              quantity: Math.min(item.product.stock, nextQty),
+            };
+          })
+          .filter((i): i is CartItem => i !== null)
+      );
+    },
+    []
+  );
+
+  const handleRemoveCartItem = useCallback(
+    (productId: string, size: string, color: string) => {
+      setCart((prev) =>
+        prev.filter(
+          (item) =>
+            !(
+              item.product.id === productId &&
+              item.size === size &&
+              item.color === color
+            )
+        )
+      );
+    },
+    []
+  );
+
+  const cartCount = useMemo(
+    () => cart.reduce((sum, item) => sum + item.quantity, 0),
+    [cart]
+  );
+
+  const brandName = storeSettings?.storeName || 'DreamMart';
+
+  // Dedicated /admin portal routing
+  if (onAdminRoute) {
+    if (!adminToken) {
+      return (
+        <AdminLoginView
+          onPasswordLogin={handlePasswordLogin}
+          onGoStorefront={() => navigatePath('/')}
+        />
+      );
+    }
+
+    return (
+      <AdminPanelView
+        adminToken={adminToken}
+        products={adminProducts.length > 0 || cloudHasData ? adminProducts : products}
+        storeSettings={storeSettings}
+        cloudHasData={cloudHasData}
+        onCatalogMutated={refreshAdminCatalog}
+        onSignOut={handleAdminSignOut}
+        onSessionExpired={handleAdminSignOut}
+        onGoStorefront={() => navigatePath('/')}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#FAF8F5] text-zinc-900 overflow-x-clip max-w-full">
+      <Header
+        activeView={activeView}
+        onNavigate={setActiveView}
+        searchQuery={searchQuery}
+        onSearchChange={handleHeaderSearchChange}
+        cartCount={cartCount}
+        wishlistCount={wishlistIds.size}
+        onOpenCart={() => setCartOpen(true)}
+        storeName={brandName}
+        storeLogoUrl={storeSettings?.storeLogoUrl}
+        insideDhakaCharge={storeSettings?.insideDhakaCharge}
+        subDhakaCharge={storeSettings?.subDhakaCharge}
+        outsideDhakaCharge={storeSettings?.outsideDhakaCharge}
+      />
+
+      <main className="flex-1">
+        <AnimatePresence mode="wait">
+          {activeView === 'storefront' && (
+            <motion.div
+              key="view-storefront"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <StorefrontView
+                products={products}
+                loading={productsLoading}
+                searchQuery={searchQuery}
+                onSearchChange={setSearchQuery}
+                selectedCategory={selectedCategory}
+                onSelectCategory={setSelectedCategory}
+                wishlistIds={wishlistIds}
+                ratingsMap={ratingsMap}
+                storeSettings={storeSettings}
+                onToggleWishlist={handleToggleWishlist}
+                onAddToCart={handleAddToCart}
+                onOpenProduct={handleOpenProduct}
+                onQuickView={setQuickViewProduct}
+              />
+            </motion.div>
+          )}
+
+          {activeView === 'wishlist' && (
+            <motion.div
+              key="view-wishlist"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <WishlistView
+                products={products}
+                wishlistIds={wishlistIds}
+                onToggleWishlist={handleToggleWishlist}
+                onAddToCart={handleAddToCart}
+                onOpenProduct={handleOpenProduct}
+                onQuickView={setQuickViewProduct}
+                onBrowseCatalog={() => setActiveView('storefront')}
+              />
+            </motion.div>
+          )}
+
+          {activeView === 'tracking' && (
+            <motion.div
+              key="view-tracking"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <OrderTrackingView
+                localDrafts={localDrafts}
+                storeSettings={storeSettings}
+                onUpdateDraftStatus={(draftId: string, nextStatus: LocalOrderStatus) => {
+                  const nowIso = new Date().toISOString();
+                  setLocalDrafts((prev) =>
+                    prev.map((d) =>
+                      d.id === draftId
+                        ? { ...d, status: nextStatus, statusUpdatedAtIso: nowIso }
+                        : d
+                    )
+                  );
+                }}
+                onBrowseCatalog={() => setActiveView('storefront')}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </main>
+
+      {/* Distinct Black-Background Sequential 4-Tier Footer */}
+      <motion.footer
+        initial={{ opacity: 0, y: 16 }}
+        whileInView={{ opacity: 1, y: 0 }}
+        viewport={{ once: true, amount: 0.08 }}
+        transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+        className="bg-black text-zinc-100 border-t border-zinc-800 mt-auto"
+      >
+        <div className="max-w-[1400px] mx-auto px-3.5 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-8 sm:space-y-10">
+          {/* Tier 1: Sequential 4-Column Storefront Directory */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-12 gap-7 sm:gap-8">
+            {/* Column 1: Brand & Mission */}
+            <div className="md:col-span-4 space-y-3 min-w-0">
+              <span className="font-display text-2xl font-bold text-[#F89F8D] block tracking-wide">
+                {brandName}
+              </span>
+              <p className="text-xs text-zinc-400 leading-relaxed max-w-sm tracking-wide">
+                Curated apparel and everyday essentials across 13 specialized collections—powered exclusively by fast, transparent WhatsApp ordering and Cash on Delivery across Bangladesh.
+              </p>
+              <p className="text-xs text-zinc-500">
+                {storeSettings?.storeAddress || 'Dhaka, Bangladesh'}
+              </p>
+            </div>
+
+            {/* Column 2: Quick Navigation */}
+            <div className="md:col-span-2 space-y-3 min-w-0">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-white">
+                01. Navigation
+              </h3>
+              <ul className="space-y-2.5 text-xs text-zinc-400">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => handleFooterCategorySelect('all')}
+                    className="hover:text-[#F89F8D] transition-colors cursor-pointer"
+                  >
+                    Shop All Products
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveView('wishlist');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="hover:text-[#F89F8D] transition-colors cursor-pointer"
+                  >
+                    My Wishlist
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveView('tracking');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="hover:text-[#F89F8D] transition-colors cursor-pointer"
+                  >
+                    Order Guide &amp; Updates
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setCartOpen(true)}
+                    className="text-[#F89F8D] hover:text-white font-semibold transition-colors cursor-pointer"
+                  >
+                    Open Shopping Bag
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            {/* Column 3: Popular Categories */}
+            <div className="md:col-span-3 space-y-3 min-w-0">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-white">
+                02. Categories
+              </h3>
+              <ul className="grid grid-cols-2 gap-x-3 sm:gap-x-4 gap-y-2.5 text-xs text-zinc-400">
+                {FIXED_CATEGORIES.slice(0, 8).map((cat) => (
+                  <li key={cat} className="min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => handleFooterCategorySelect(cat)}
+                      className="hover:text-[#F89F8D] transition-colors text-left truncate max-w-full cursor-pointer"
+                    >
+                      {CATEGORY_LABELS[cat]}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            {/* Column 4: Delivery Zones & Support */}
+            <div className="md:col-span-3 space-y-3 min-w-0">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-white">
+                03. Delivery &amp; Support
+              </h3>
+              <ul className="space-y-2.5 text-xs text-zinc-400 tabular-nums">
+                <li className="flex justify-between">
+                  <span>Inside Dhaka City</span>
+                  <span className="font-mono font-semibold text-white">
+                    {storeSettings?.insideDhakaCharge ?? 80} BDT
+                  </span>
+                </li>
+                <li className="flex justify-between">
+                  <span>Sub Dhaka</span>
+                  <span className="font-mono font-semibold text-white">
+                    {storeSettings?.subDhakaCharge ?? 100} BDT
+                  </span>
+                </li>
+                <li className="flex justify-between">
+                  <span>Outside Dhaka City</span>
+                  <span className="font-mono font-semibold text-white">
+                    {storeSettings?.outsideDhakaCharge ?? 130} BDT
+                  </span>
+                </li>
+              </ul>
+              {(storeSettings?.storeContactNumber || storeSettings?.orderContactInfo) && (
+                <p className="text-[11px] text-zinc-500 pt-1">
+                  {[storeSettings?.storeContactNumber, storeSettings?.orderContactInfo]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Tier 2: Mandatory Bengali Return Policy Notice */}
+          <div className="bg-zinc-900/90 border border-zinc-800 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start gap-3">
+            <ShieldCheck className="w-5 h-5 text-[#F89F8D] shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="text-xs font-bold text-white uppercase tracking-wide">
+                04. Return &amp; Exchange Policy
+              </p>
+              <p className="text-xs text-zinc-300 leading-relaxed tracking-wide">
+                {RETURN_POLICY_STATEMENT_BN}
+              </p>
+            </div>
+          </div>
+
+          {/* Tier 3: Legal & Social Bar */}
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-zinc-500 pt-4 border-t border-zinc-800">
+            <p className="text-center sm:text-left">
+              &copy; {new Date().getFullYear()} {brandName}. All rights reserved · Cash on Delivery via WhatsApp.
+            </p>
+            <div className="flex flex-wrap items-center gap-5">
+              {isSafeExternalUrl(storeSettings?.facebookUrl) && (
+                <a
+                  href={storeSettings?.facebookUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-zinc-400 hover:text-[#F89F8D] transition-colors"
+                >
+                  Facebook
+                </a>
+              )}
+              {isSafeExternalUrl(storeSettings?.instagramUrl) && (
+                <a
+                  href={storeSettings?.instagramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-zinc-400 hover:text-[#F89F8D] transition-colors"
+                >
+                  Instagram
+                </a>
+              )}
+              {isSafeExternalUrl(storeSettings?.youtubeUrl) && (
+                <a
+                  href={storeSettings?.youtubeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-zinc-400 hover:text-[#F89F8D] transition-colors"
+                >
+                  YouTube
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => navigatePath('/admin')}
+                className="text-zinc-500 hover:text-[#F89F8D] transition-colors cursor-pointer"
+              >
+                Admin
+              </button>
+            </div>
+          </div>
+        </div>
+      </motion.footer>
+
+      <AnimatePresence>
+        {quickViewProduct && (
+          <QuickViewModal
+            product={
+              products.find((p) => p.id === quickViewProduct.id) || quickViewProduct
+            }
+            storeName={brandName}
+            inWishlist={wishlistIds.has(quickViewProduct.id)}
+            onClose={() => setQuickViewProduct(null)}
+            onOpenFullDetails={(prod) => {
+              setQuickViewProduct(null);
+              handleOpenProduct(prod);
+            }}
+            onToggleWishlist={handleToggleWishlist}
+            onAddToCart={handleAddToCart}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {selectedProduct && (
+          <ProductDetailModal
+            product={
+              products.find((p) => p.id === selectedProduct.id) || selectedProduct
+            }
+            storeName={brandName}
+            inWishlist={wishlistIds.has(selectedProduct.id)}
+            onClose={handleCloseProduct}
+            onToggleWishlist={handleToggleWishlist}
+            onAddToCart={handleAddToCart}
+            returnPolicyText={RETURN_POLICY_STATEMENT_BN}
+          />
+        )}
+      </AnimatePresence>
+
+      <CartCheckoutDrawer
+        open={cartOpen}
+        onClose={() => setCartOpen(false)}
+        cart={cart}
+        storeSettings={storeSettings}
+        onUpdateQty={handleUpdateCartQty}
+        onRemoveItem={handleRemoveCartItem}
+        onDraftRecorded={(draft) => {
+          setLocalDrafts((prev) => [draft, ...prev].slice(0, 20));
+          setToast({
+            title: `WhatsApp Order #${draft.orderNumber}`,
+            body: 'Your pre-filled order message opened in WhatsApp. Press Send to confirm.',
+          });
+        }}
+      />
+
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            initial={{ opacity: 0, y: 16, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.96 }}
+            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-5 right-5 z-50 max-w-sm w-[calc(100%-2.5rem)] bg-[#0F5C58] text-white rounded-xl p-4 shadow-xl border border-teal-800 flex items-start gap-3"
+          >
+            <Bell className="w-5 h-5 text-[#F89F8D] shrink-0 mt-0.5" />
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-semibold">{toast.title}</p>
+              <p className="text-xs text-teal-100 mt-0.5 leading-snug">
+                {toast.body}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              aria-label="Dismiss notification"
+              className="p-1 text-teal-200 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <MotionConfig reducedMotion="user">
+      <ErrorBoundary>
+        <MainApp />
+      </ErrorBoundary>
+    </MotionConfig>
+  );
+}
