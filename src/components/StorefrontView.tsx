@@ -633,8 +633,11 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
           </motion.div>
         ) : (
           <>
-          <div className={`grid ${responsiveGridClasses} [transform:translateZ(0)]`}>
-            {visibleProducts.map((product) => {
+          <div
+            key={`${selectedCategory}-${sortBy}`}
+            className={`grid ${responsiveGridClasses}`}
+          >
+            {visibleProducts.map((product, idx) => {
               const inWishlist = wishlistIds.has(product.id);
               const ratingInfo = ratingsMap[product.id];
               const outOfStock = product.stock <= 0;
@@ -645,11 +648,24 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
               const hasDiscount = effectivePrice < product.price;
               const compactThree = mobileCols === 3;
               const swatchColors = product.colors?.slice(0, 4) || [];
+              const staggerDelay = (idx % 12) * 0.05;
 
               return (
-                <article
+                <motion.article
                   key={product.id}
-                  className="group min-w-0 bg-white border border-zinc-200 hover:border-[#0F5C58]/55 rounded-xl overflow-hidden flex flex-col transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-[0_14px_30px_-10px_rgba(15,92,88,0.18)] [transform:translateZ(0)]"
+                  initial={{ opacity: 0, y: 22 }}
+                  whileInView={{ opacity: 1, y: 0 }}
+                  viewport={{ once: true, amount: 0.08 }}
+                  transition={{
+                    duration: 0.42,
+                    delay: staggerDelay,
+                    ease: [0.16, 1, 0.3, 1],
+                  }}
+                  whileHover={{
+                    y: -4,
+                    transition: { duration: 0.2, ease: 'easeOut' },
+                  }}
+                  className="group min-w-0 bg-white border border-zinc-200 hover:border-[#0F5C58]/55 rounded-xl overflow-hidden flex flex-col transition-colors transition-shadow duration-300 ease-out hover:shadow-[0_14px_30px_-10px_rgba(15,92,88,0.18)] will-change-transform"
                 >
                   <div className="relative aspect-[4/3] bg-stone-100 overflow-hidden">
                     <button
@@ -872,7 +888,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                         </motion.button>
                       </div>
                     </div>
-                  </article>
+                  </motion.article>
                 );
               })}
           </div>

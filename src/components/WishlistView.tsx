@@ -88,15 +88,19 @@ export const WishlistView: React.FC<WishlistViewProps> = ({
             return (
               <motion.article
                 key={product.id}
-                initial={{ opacity: 0, y: 14 }}
-                animate={{ opacity: 1, y: 0 }}
+                initial={{ opacity: 0, y: 20 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, amount: 0.08 }}
                 transition={{
-                  duration: 0.35,
-                  delay: Math.min(idx * 0.05, 0.2),
+                  duration: 0.42,
+                  delay: (idx % 12) * 0.05,
                   ease: [0.16, 1, 0.3, 1],
                 }}
-                whileHover={{ y: -3 }}
-                className="group bg-white border border-zinc-200 hover:border-[#0F5C58]/50 rounded-xl overflow-hidden flex flex-col hover:shadow-md transition-all"
+                whileHover={{
+                  y: -4,
+                  transition: { duration: 0.2, ease: 'easeOut' },
+                }}
+                className="group bg-white border border-zinc-200 hover:border-[#0F5C58]/50 rounded-xl overflow-hidden flex flex-col hover:shadow-md transition-colors transition-shadow duration-300 will-change-transform"
               >
                 <button
                   type="button"
