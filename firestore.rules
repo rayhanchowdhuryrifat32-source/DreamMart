@@ -138,6 +138,17 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAdminCredentials(data) {
+      return data.keys().hasAll(['passwordHash', 'salt', 'hashAlgorithm', 'updatedByUid', 'updatedByEmail', 'updatedAt'])
+        && data.keys().hasOnly(['passwordHash', 'salt', 'hashAlgorithm', 'updatedByUid', 'updatedByEmail', 'updatedAt'])
+        && data.passwordHash is string && data.passwordHash.size() == 64 && data.passwordHash.matches('^[a-f0-9]{64}$')
+        && data.salt is string && data.salt.size() >= 16 && data.salt.size() <= 64 && data.salt.matches('^[a-f0-9]+$')
+        && data.hashAlgorithm is string && data.hashAlgorithm == 'pbkdf2-sha256-120k'
+        && data.updatedByUid is string && isValidId(data.updatedByUid) && data.updatedByUid == request.auth.uid
+        && data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 160 && data.updatedByEmail == request.auth.token.email
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
     match /admins/{adminUid} {
       allow get: if isSignedIn() && isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
@@ -145,6 +156,17 @@ service cloud.firestore {
       allow create: if isAdmin() && isValidId(adminUid) && isValidAdminRecord(incoming()) && incoming().uid == adminUid && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isBootstrappedAdmin() && isValidId(adminUid);
+    }
+
+    match /admin_credentials/{credId} {
+      allow get: if isAdmin() && isValidId(credId) && credId == 'primary';
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && isValidId(credId)
+        && credId == 'primary'
+        && isValidAdminCredentials(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
     }
 
     match /settings/{settingId} {

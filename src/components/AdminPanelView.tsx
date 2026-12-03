@@ -10,25 +10,33 @@ import {
   Database,
   Edit3,
   ExternalLink,
+  Eye,
+  EyeOff,
   ImagePlus,
+  KeyRound,
+  Lock,
   LogOut,
   Package,
   PackagePlus,
   Plus,
   Search,
   Settings,
+  ShieldCheck,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { auth } from '../firebase';
 import {
+  AdminCredentialMeta,
   connectCloudAdminWithGoogle,
   createCloudProduct,
   deleteCloudProduct,
   disconnectCloudAdmin,
+  fetchCloudAdminCredentialMeta,
   isSafeImageReference,
   parseFirestoreErrorMessage,
+  saveCloudAdminPasswordCredential,
   saveCloudStoreSettings,
   seedCloudCatalog,
   updateCloudProduct,
@@ -60,6 +68,7 @@ interface AdminPanelViewProps {
   storeSettings: StoreSettings | null;
   cloudHasData?: boolean;
   onCatalogMutated: () => Promise<void>;
+  onTokenUpdated?: (nextToken: string) => void;
   onSignOut: () => void;
   onSessionExpired: () => void;
   onGoStorefront: () => void;
@@ -68,10 +77,12 @@ interface AdminPanelViewProps {
 type AdminSection = 'overview' | 'products' | 'settings';
 
 export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
+  adminToken,
   products,
   storeSettings,
   cloudHasData = false,
   onCatalogMutated,
+  onTokenUpdated,
   onSignOut,
   onGoStorefront,
 }) => {
@@ -139,6 +150,19 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     text: string;
   } | null>(null);
 
+  // Admin Password Change Modal State
+  const [changePassModalOpen, setChangePassModalOpen] = useState(false);
+  const [adminCredMeta, setAdminCredMeta] = useState<AdminCredentialMeta | null>(null);
+  const [currPassInput, setCurrPassInput] = useState('');
+  const [nextPassInput, setNextPassInput] = useState('');
+  const [confirmPassInput, setConfirmPassInput] = useState('');
+  const [showPassFields, setShowPassFields] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordMsg, setPasswordMsg] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
   useEffect(() => {
     if (storeSettings) {
       setSStoreName(storeSettings.storeName || 'DreamMart');
@@ -172,6 +196,14 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         setCloudAuthorized(ok);
         if (ok) {
           setCloudAuthMsg(null);
+          try {
+            const meta = await fetchCloudAdminCredentialMeta();
+            if (active) setAdminCredMeta(meta);
+          } catch {
+            // ignore metadata read errors
+          }
+        } else {
+          setAdminCredMeta(null);
         }
       }
     });
@@ -782,10 +814,87 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     }
   };
 
+  const openChangePasswordModal = () => {
+    setPasswordMsg(null);
+    setCurrPassInput('');
+    setNextPassInput('');
+    setConfirmPassInput('');
+    setShowPassFields(false);
+    setChangePassModalOpen(true);
+    if (cloudAuthorized) {
+      void fetchCloudAdminCredentialMeta()
+        .then((meta) => setAdminCredMeta(meta))
+        .catch(() => undefined);
+    }
+  };
+
+  const handleUpdateAdminPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordMsg(null);
+
+    const cleanCurrent = currPassInput
+      .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+      .trim();
+    const cleanNew = nextPassInput
+      .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+      .trim();
+    const cleanConfirm = confirmPassInput
+      .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+      .trim();
+
+    if (cleanNew.length < 6 || cleanNew.length > 128) {
+      setPasswordMsg({
+        type: 'error',
+        text: 'New password must be between 6 and 128 characters.',
+      });
+      return;
+    }
+    if (cleanNew !== cleanConfirm) {
+      setPasswordMsg({
+        type: 'error',
+        text: 'New password and confirmation do not match.',
+      });
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      const result = await saveCloudAdminPasswordCredential(cleanNew, {
+        currentPassword: cleanCurrent || undefined,
+        adminToken,
+      });
+
+      if (result.newToken) {
+        onTokenUpdated?.(result.newToken);
+      }
+      setAdminCredMeta(result.meta);
+      setCurrPassInput('');
+      setNextPassInput('');
+      setConfirmPassInput('');
+      setPasswordMsg({
+        type: 'success',
+        text: result.serverSynced
+          ? 'Admin password hash updated permanently in Firestore (admin_credentials/primary) and synced with the login server.'
+          : 'Admin password hash updated permanently in Firestore (admin_credentials/primary).',
+      });
+      setActionMsg('Admin access credentials updated in Firestore.');
+    } catch (err) {
+      setPasswordMsg({
+        type: 'error',
+        text: parseFirestoreErrorMessage(
+          err,
+          'Could not update admin password in Firestore. Please try again.'
+        ),
+      });
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
   const navItems: { id: AdminSection; label: string; icon: React.ReactNode }[] = [
     { id: 'products', label: 'Product Inventory', icon: <Package className="w-4 h-4" /> },
     { id: 'overview', label: 'Dashboard Overview', icon: <BarChart3 className="w-4 h-4" /> },
-    { id: 'settings', label: 'Store & WhatsApp Settings', icon: <Settings className="w-4 h-4" /> },
+    { id: 'settings', label: 'Settings & Password', icon: <Settings className="w-4 h-4" /> },
   ];
 
   const sectionTitle = navItems.find((n) => n.id === section)?.label || '';
@@ -880,9 +989,18 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={openChangePasswordModal}
+              className="inline-flex items-center gap-1.5 px-3 py-2 border border-zinc-200 bg-white hover:bg-[#FAF8F5] text-zinc-700 text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-[#0F5C58]" />
+              <span className="hidden sm:inline">Change Password</span>
+              <span className="sm:hidden">Password</span>
+            </button>
+            <button
+              type="button"
               disabled={seeding}
               onClick={handleSeedCatalog}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+              className="hidden md:inline-flex items-center gap-1.5 px-3.5 py-2 bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
             >
               <Database className="w-3.5 h-3.5" />
               <span>{seeding ? 'Syncing...' : 'Reset Default Catalog'}</span>
@@ -1762,6 +1880,45 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   {savingSettings ? 'Saving...' : 'Save All Settings'}
                 </button>
               </form>
+
+              {/* Admin Login Password Management */}
+              <div className="pt-8 mt-8 border-t border-zinc-200 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#FAF8F5] border border-zinc-200 rounded-xl p-5">
+                  <div className="space-y-1.5">
+                    <h3 className="text-base font-bold text-zinc-900 flex items-center gap-2">
+                      <Lock className="w-4 h-4 text-[#0F5C58]" />
+                      <span>Admin Panel Password &amp; Cloud Credentials</span>
+                    </h3>
+                    <p className="text-xs text-zinc-600 leading-relaxed">
+                      Update the password used to unlock <span className="font-mono">/admin</span>. New credentials are salted &amp; hashed (PBKDF2-SHA256) and stored permanently in Firebase Firestore (<span className="font-mono">admin_credentials/primary</span>).
+                    </p>
+                    {adminCredMeta ? (
+                      <p className="text-[11px] font-medium text-[#0F5C58] flex items-center gap-1.5 pt-0.5">
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Firestore credential synced ({adminCredMeta.hashAlgorithm})
+                          {adminCredMeta.updatedAt
+                            ? ` · Updated ${new Date(adminCredMeta.updatedAt).toLocaleString()}`
+                            : ''}
+                        </span>
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-zinc-500">
+                        Default password active until updated via Firestore. Owner Google Sign-In ({ADMIN_EMAIL}) is always available as fallback.
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={openChangePasswordModal}
+                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#D94A32] hover:bg-[#C03D27] text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer shrink-0"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    <span>Change Password</span>
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </main>
@@ -2117,6 +2274,173 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       : editingProduct
                       ? 'Update Product'
                       : 'Publish Product'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Secure Change Password Modal (Firestore admin_credentials/primary) */}
+      {changePassModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="change-password-modal-title"
+        >
+          <div className="bg-white border border-zinc-200 rounded-2xl max-w-md w-full p-6 space-y-5 shadow-xl max-h-[92vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-zinc-200 pb-3.5">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-center text-[#0F5C58] shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2
+                    id="change-password-modal-title"
+                    className="text-base font-bold text-zinc-900"
+                  >
+                    Change Admin Password
+                  </h2>
+                  <p className="text-[11px] text-zinc-500">
+                    Encrypted PBKDF2-SHA256 update in Firebase Firestore
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChangePassModalOpen(false)}
+                aria-label="Close Change Password modal"
+                className="p-1.5 rounded-lg text-zinc-500 hover:bg-zinc-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-[#FAF8F5] border border-zinc-200 rounded-xl p-3.5 text-xs text-zinc-600 space-y-1.5">
+              <div className="flex items-center gap-1.5 font-semibold text-zinc-900">
+                <Cloud className="w-4 h-4 text-[#0F5C58] shrink-0" />
+                <span>
+                  {cloudAuthorized
+                    ? `Verified Owner: ${cloudUser?.email || ADMIN_EMAIL}`
+                    : `Owner Verification Required (${ADMIN_EMAIL})`}
+                </span>
+              </div>
+              <p className="text-[11px] text-zinc-500 leading-relaxed">
+                {adminCredMeta
+                  ? `Firestore record active (${adminCredMeta.hashAlgorithm})${
+                      adminCredMeta.updatedAt
+                        ? ` · Last updated ${new Date(adminCredMeta.updatedAt).toLocaleString()}`
+                        : ''
+                    }.`
+                  : 'Submitting generates a fresh cryptographic salt and PBKDF2-SHA256 digest in Firestore (admin_credentials/primary) and syncs with the login endpoint.'}
+              </p>
+            </div>
+
+            <form onSubmit={handleUpdateAdminPassword} className="space-y-4">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-semibold text-zinc-700">
+                    Current Password {cloudAuthorized || adminToken === 'firebase-owner-session' ? '(Optional)' : '(Optional if verifying via Google)'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowPassFields((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F5C58] hover:underline cursor-pointer"
+                  >
+                    {showPassFields ? (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" />
+                        <span>Hide</span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Show</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <input
+                  type={showPassFields ? 'text' : 'password'}
+                  value={currPassInput}
+                  onChange={(e) => setCurrPassInput(e.target.value)}
+                  placeholder="Enter current password or leave blank for Google check"
+                  className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-zinc-200 rounded-lg text-sm focus:outline-none focus:border-[#0F5C58] focus:bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                  New Password (min 6 characters) *
+                </label>
+                <input
+                  type={showPassFields ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  maxLength={128}
+                  value={nextPassInput}
+                  onChange={(e) => setNextPassInput(e.target.value)}
+                  placeholder="Enter strong new password"
+                  className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-zinc-200 rounded-lg text-sm focus:outline-none focus:border-[#0F5C58] focus:bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                  Confirm New Password *
+                </label>
+                <input
+                  type={showPassFields ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  maxLength={128}
+                  value={confirmPassInput}
+                  onChange={(e) => setConfirmPassInput(e.target.value)}
+                  placeholder="Re-enter new password"
+                  className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-zinc-200 rounded-lg text-sm focus:outline-none focus:border-[#0F5C58] focus:bg-white"
+                />
+              </div>
+
+              {passwordMsg && (
+                <div
+                  role="alert"
+                  className={`rounded-lg px-3.5 py-2.5 text-xs font-medium flex items-start gap-2 border ${
+                    passwordMsg.type === 'success'
+                      ? 'bg-teal-50 border-teal-200 text-[#0F5C58]'
+                      : 'bg-red-50 border-red-200 text-red-800'
+                  }`}
+                >
+                  {passwordMsg.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  )}
+                  <span>{passwordMsg.text}</span>
+                </div>
+              )}
+
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setChangePassModalOpen(false)}
+                  className="px-4 py-2.5 border border-zinc-200 hover:bg-zinc-50 rounded-lg text-xs font-medium text-zinc-700 cursor-pointer"
+                >
+                  {passwordMsg?.type === 'success' ? 'Done' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPassword}
+                  className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 bg-[#0F5C58] hover:bg-[#0B4643] text-white text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-60"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  <span>
+                    {savingPassword
+                      ? 'Saving to Firestore...'
+                      : cloudAuthorized
+                      ? 'Save to Firestore'
+                      : 'Verify Google & Save to Firestore'}
                   </span>
                 </button>
               </div>

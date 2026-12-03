@@ -911,3 +911,322 @@ export async function submitCloudProductReview(
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
+
+export interface AdminCredentialMeta {
+  hashAlgorithm: string;
+  updatedByEmail: string;
+  updatedAt: string;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function generateHexSalt(byteLength = 16): string {
+  const bytes = new Uint8Array(byteLength);
+  globalThis.crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
+}
+
+async function deriveAdminPasswordPbkdf2Hash(
+  password: string,
+  saltHex: string
+): Promise<string> {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('Secure Web Crypto API is unavailable in this browser.');
+  }
+  const encoder = new TextEncoder();
+  const baseKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    encoder.encode(password),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+  const derivedBits = await globalThis.crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      hash: 'SHA-256',
+      salt: encoder.encode(saltHex),
+      iterations: 120000,
+    },
+    baseKey,
+    256
+  );
+  return bytesToHex(new Uint8Array(derivedBits));
+}
+
+const STATIC_ADMIN_CRED_STORAGE_KEY = 'dreammart_static_admin_cred_v1';
+
+// Default DreamMart@2026 salted PBKDF2-SHA256 (120,000 iterations) digest for static hosts
+const DEFAULT_STATIC_PBKDF2_CRED = {
+  salt: 'f56bc807baf3ae0676aa48cf3b206a24',
+  passwordHash:
+    'a83a560da456abcd40e161fa944c294a02fa911344aaa6d390dbf9c9dfd3aa4e',
+};
+
+function constantTimeHexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function readLocalStaticAdminCred(): { salt: string; passwordHash: string } | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(STATIC_ADMIN_CRED_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { salt?: unknown; passwordHash?: unknown } | null;
+    if (
+      parsed &&
+      typeof parsed.salt === 'string' &&
+      /^[a-f0-9]{16,64}$/.test(parsed.salt) &&
+      typeof parsed.passwordHash === 'string' &&
+      /^[a-f0-9]{64}$/.test(parsed.passwordHash)
+    ) {
+      return { salt: parsed.salt, passwordHash: parsed.passwordHash };
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return null;
+}
+
+function writeLocalStaticAdminCred(salt: string, passwordHash: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(
+      STATIC_ADMIN_CRED_STORAGE_KEY,
+      JSON.stringify({ salt, passwordHash })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export async function verifyStaticHostAdminPassword(
+  candidate: string
+): Promise<boolean> {
+  const clean = candidate.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').trim();
+  if (!clean || clean.length > 128) return false;
+
+  // 1. If store owner is already signed into Firebase Auth, check cloud Firestore hash first
+  try {
+    const current = auth.currentUser;
+    if (await verifyUserIsCloudAdmin(current)) {
+      const snap = await getDoc(doc(db, 'admin_credentials', 'primary'));
+      if (snap.exists()) {
+        const data = snap.data() as Record<string, unknown>;
+        if (
+          typeof data.salt === 'string' &&
+          typeof data.passwordHash === 'string' &&
+          data.hashAlgorithm === 'pbkdf2-sha256-120k'
+        ) {
+          const derived = await deriveAdminPasswordPbkdf2Hash(clean, data.salt);
+          return constantTimeHexEqual(derived, data.passwordHash);
+        }
+      }
+    }
+  } catch {
+    // fall through to local hashed credential or default digest
+  }
+
+  // 2. Check locally stored salted PBKDF2 hash (never plaintext) if user changed password on static host
+  const localCred = readLocalStaticAdminCred();
+  if (localCred) {
+    const derived = await deriveAdminPasswordPbkdf2Hash(clean, localCred.salt);
+    return constantTimeHexEqual(derived, localCred.passwordHash);
+  }
+
+  // 3. Default DreamMart@2026 salted PBKDF2-SHA256 digest
+  const derivedDefault = await deriveAdminPasswordPbkdf2Hash(
+    clean,
+    DEFAULT_STATIC_PBKDF2_CRED.salt
+  );
+  return constantTimeHexEqual(derivedDefault, DEFAULT_STATIC_PBKDF2_CRED.passwordHash);
+}
+
+export async function updateStaticHostPasswordWithCurrent(
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  const cleanCurrent = currentPassword
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+    .trim();
+  const cleanNew = newPassword.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').trim();
+
+  if (cleanNew.length < 6 || cleanNew.length > 128) {
+    throw new Error('New password must be between 6 and 128 characters.');
+  }
+  const ok = await verifyStaticHostAdminPassword(cleanCurrent);
+  if (!ok) {
+    throw new Error('Current password is incorrect.');
+  }
+
+  const salt = generateHexSalt(16);
+  const passwordHash = await deriveAdminPasswordPbkdf2Hash(cleanNew, salt);
+  writeLocalStaticAdminCred(salt, passwordHash);
+
+  // If owner is signed into Firebase Auth, also persist directly to Firestore
+  try {
+    const current = auth.currentUser;
+    if (current && (await verifyUserIsCloudAdmin(current))) {
+      await setDoc(doc(db, 'admin_credentials', 'primary'), {
+        passwordHash,
+        salt,
+        hashAlgorithm: 'pbkdf2-sha256-120k',
+        updatedByUid: current.uid,
+        updatedByEmail: current.email || ADMIN_EMAIL,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // local PBKDF2 credential already updated
+  }
+}
+
+export async function fetchCloudAdminCredentialMeta(): Promise<AdminCredentialMeta | null> {
+  const current = auth.currentUser;
+  const isAdmin = await verifyUserIsCloudAdmin(current);
+  if (!isAdmin) return null;
+
+  const path = 'admin_credentials/primary';
+  try {
+    const snap = await getDoc(doc(db, 'admin_credentials', 'primary'));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    return {
+      hashAlgorithm:
+        typeof data.hashAlgorithm === 'string'
+          ? data.hashAlgorithm
+          : 'pbkdf2-sha256-120k',
+      updatedByEmail:
+        typeof data.updatedByEmail === 'string' ? data.updatedByEmail : ADMIN_EMAIL,
+      updatedAt: toIsoTime(data.updatedAt),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveCloudAdminPasswordCredential(
+  newPassword: string,
+  options?: { currentPassword?: string; adminToken?: string }
+): Promise<{
+  meta: AdminCredentialMeta;
+  serverSynced: boolean;
+  newToken?: string;
+}> {
+  const cleanNew = newPassword.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').trim();
+  if (cleanNew.length < 6 || cleanNew.length > 128) {
+    throw new Error('New password must be between 6 and 128 characters.');
+  }
+
+  const cleanCurrent = (options?.currentPassword || '')
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+    .trim();
+
+  if (cleanCurrent) {
+    let verifiedViaApi = false;
+    try {
+      const verifyRes = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: cleanCurrent }),
+      });
+      const contentType = verifyRes.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        verifiedViaApi = true;
+        if (!verifyRes.ok) {
+          const errData = (await verifyRes.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errData.error || 'Current password is incorrect.');
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('Current password')) {
+        throw err;
+      }
+    }
+    if (!verifiedViaApi) {
+      const staticOk = await verifyStaticHostAdminPassword(cleanCurrent);
+      if (!staticOk) {
+        throw new Error('Current password is incorrect.');
+      }
+    }
+  }
+
+  const verifiedUser = await connectCloudAdminWithGoogle();
+  const salt = generateHexSalt(16);
+  const passwordHash = await deriveAdminPasswordPbkdf2Hash(cleanNew, salt);
+
+  const path = 'admin_credentials/primary';
+  try {
+    await setDoc(doc(db, 'admin_credentials', 'primary'), {
+      passwordHash,
+      salt,
+      hashAlgorithm: 'pbkdf2-sha256-120k',
+      updatedByUid: verifiedUser.uid,
+      updatedByEmail: verifiedUser.email || ADMIN_EMAIL,
+      updatedAt: serverTimestamp(),
+    });
+    writeLocalStaticAdminCred(salt, passwordHash);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+
+  let serverSynced = false;
+  let newToken: string | undefined;
+
+  try {
+    const idToken = await verifiedUser.getIdToken(true);
+    const syncRes = await fetch('/api/admin/reset-password-google', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken, newPassword: cleanNew }),
+    });
+    const contentType = syncRes.headers.get('content-type') || '';
+    if (syncRes.ok && contentType.includes('application/json')) {
+      const data = (await syncRes.json().catch(() => ({}))) as { token?: string };
+      if (data.token) {
+        serverSynced = true;
+        newToken = data.token;
+      }
+    } else if (options?.adminToken && cleanCurrent) {
+      const fallbackRes = await fetch('/api/admin/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${options.adminToken}`,
+        },
+        body: JSON.stringify({
+          currentPassword: cleanCurrent,
+          newPassword: cleanNew,
+        }),
+      });
+      if (fallbackRes.ok) {
+        const data = (await fallbackRes.json().catch(() => ({}))) as { token?: string };
+        if (data.token) {
+          serverSynced = true;
+          newToken = data.token;
+        }
+      }
+    }
+  } catch {
+    // Firestore update succeeded even if local server sync endpoint is unreachable
+  }
+
+  return {
+    meta: {
+      hashAlgorithm: 'pbkdf2-sha256-120k',
+      updatedByEmail: verifiedUser.email || ADMIN_EMAIL,
+      updatedAt: new Date().toISOString(),
+    },
+    serverSynced,
+    newToken,
+  };
+}
+
+

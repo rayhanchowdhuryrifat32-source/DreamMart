@@ -7,6 +7,7 @@
 4. **Zero Database Order Processing**: Orders are never written to Firestore; customers send their pre-filled order directly to WhatsApp via client-side `wa.me` links, eliminating server-side customer PII storage.
 5. **Privilege Escalation Guard**: Users cannot self-assign admin status in `/admins/{adminUid}`. Admin checks verify `email_verified == true`.
 6. **Temporal & ID Integrity**: All `createdAt` and `updatedAt` fields must equal `request.time`. All document IDs match `^[a-zA-Z0-9_\-]+$` with max length 128.
+7. **Admin Credentials Isolation**: `/admin_credentials/primary` stores only salted PBKDF2-SHA256 digests (`64`-char hex `passwordHash`, `16..64`-char hex `salt`, `'pbkdf2-sha256-120k'`) and is readable/writable strictly by verified `isAdmin()` matching `request.auth.uid` and `request.auth.token.email`, with `list` and `delete` denied.
 
 ## Dirty Dozen Payloads (Verified Denied)
 1. Shadow ghost field injection on product (`isAdminApproved: true`) -> DENIED
@@ -21,3 +22,5 @@
 10. Unsafe `javascript:` URL in `imageUrl` -> DENIED
 11. Immutable `createdAt` tampering on product update -> DENIED
 12. Unbounded `images` array (> 6 items) -> DENIED
+13. Unauthenticated or non-admin read/write on `/admin_credentials/primary` -> DENIED
+14. Plaintext password write or mismatched `updatedByUid` on `/admin_credentials/primary` -> DENIED

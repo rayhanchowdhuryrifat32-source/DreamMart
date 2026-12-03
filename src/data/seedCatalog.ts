@@ -1,4 +1,4 @@
-import { Product } from '../types/ecommerce';
+import type { Product } from '../types/ecommerce.ts';
 
 export const HERO_SHOWCASE_IMAGE =
   '/src/assets/images/hero_apparel_banner_1796199595222.jpg';

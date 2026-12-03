@@ -7,6 +7,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { INITIAL_CATALOG } from './src/data/seedCatalog.ts';
 import {
+  ADMIN_EMAIL,
   BLUEPRINT_LIMITS,
   DEFAULT_DELIVERY_CHARGES,
   DEFAULT_RETURN_POLICY_RULES,
@@ -28,9 +29,10 @@ const DATA_DIR = path.resolve(__dirname, '.data');
 const PRODUCTS_FILE = path.resolve(DATA_DIR, 'products.json');
 const SETTINGS_FILE = path.resolve(DATA_DIR, 'settings.json');
 const REVIEWS_FILE = path.resolve(DATA_DIR, 'reviews.json');
+const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
 const UPLOADS_DIR = path.resolve(__dirname, 'uploads');
 
-// Salted scrypt digest fallback when process.env.ADMIN_PASSWORD is not configured
+// Default DreamMart@2026 salted scrypt digest when no custom password is saved in .data/admin-auth.json
 const INITIAL_ADMIN_SCRYPT =
   'e1d62fb664a54feb04349e9f39640ee7:2e2398f7685357c6a23012fac8d4986420bae9c12d3c1cce5cfab23fc4df5609604c485eab92bc7b7b4628c82aa08f62a7737ec326776af52f3da87c0e24f584';
 
@@ -185,27 +187,136 @@ function broadcastCatalogUpdate(): void {
   }
 }
 
-function verifyAdminPassword(candidate: string): boolean {
-  if (typeof candidate !== 'string') {
-    return false;
+interface StoredAdminCredential {
+  salt: string;
+  hashHex: string;
+  updatedAt: string;
+}
+
+function normalizePasswordInput(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').trim();
+}
+
+function readCustomAdminCredential(): StoredAdminCredential | null {
+  try {
+    if (fs.existsSync(ADMIN_AUTH_FILE)) {
+      const parsed = JSON.parse(
+        fs.readFileSync(ADMIN_AUTH_FILE, 'utf8')
+      ) as Partial<StoredAdminCredential> | null;
+      if (
+        parsed &&
+        typeof parsed.salt === 'string' &&
+        typeof parsed.hashHex === 'string' &&
+        parsed.salt.length >= 16 &&
+        parsed.hashHex.length === 128
+      ) {
+        return {
+          salt: parsed.salt,
+          hashHex: parsed.hashHex,
+          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+        };
+      }
+    }
+  } catch {
+    // ignore corrupted credential file and fall back to initial digest
   }
-  const normalized = candidate.trim();
+  return null;
+}
+
+function saveCustomAdminPassword(newPassword: string): void {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hashHex = crypto.scryptSync(newPassword, salt, 64).toString('hex');
+  writeJsonAtomic(ADMIN_AUTH_FILE, {
+    salt,
+    hashHex,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+function verifyAdminPassword(candidate: string): boolean {
+  const normalized = normalizePasswordInput(candidate);
   if (normalized.length === 0 || normalized.length > 128) {
     return false;
   }
-  const customPass = process.env.CUSTOM_ADMIN_PASSWORD;
-  if (customPass && customPass.trim().length > 0) {
-    const a = crypto.createHash('sha256').update(normalized).digest();
-    const b = crypto.createHash('sha256').update(customPass.trim()).digest();
-    return crypto.timingSafeEqual(a, b);
+
+  // 1. Custom password saved via Change Password / Reset flow always takes precedence
+  const customCred = readCustomAdminCredential();
+  if (customCred) {
+    const derived = crypto.scryptSync(normalized, customCred.salt, 64);
+    const storedBuf = Buffer.from(customCred.hashHex, 'hex');
+    if (derived.length === storedBuf.length && crypto.timingSafeEqual(derived, storedBuf)) {
+      return true;
+    }
+    return false;
   }
 
+  // 2. Optional explicit CUSTOM_ADMIN_PASSWORD override (if intentionally set)
+  const customEnvPass = normalizePasswordInput(process.env.CUSTOM_ADMIN_PASSWORD || '');
+  if (customEnvPass.length > 0) {
+    const a = crypto.createHash('sha256').update(normalized).digest();
+    const b = crypto.createHash('sha256').update(customEnvPass).digest();
+    if (crypto.timingSafeEqual(a, b)) {
+      return true;
+    }
+  }
+
+  // 3. Default DreamMart@2026 salted scrypt digest
   const [salt, storedHex] = INITIAL_ADMIN_SCRYPT.split(':');
   if (!salt || !storedHex) return false;
   const derived = crypto.scryptSync(normalized, salt, 64);
   const storedBuf = Buffer.from(storedHex, 'hex');
   if (derived.length !== storedBuf.length) return false;
   return crypto.timingSafeEqual(derived, storedBuf);
+}
+
+function readFirebaseWebApiKey(): string {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        apiKey?: string;
+      };
+      if (typeof parsed.apiKey === 'string' && parsed.apiKey.trim()) {
+        return parsed.apiKey.trim();
+      }
+    }
+  } catch {
+    // ignore missing config
+  }
+  return '';
+}
+
+async function verifyOwnerGoogleIdToken(idToken: string): Promise<boolean> {
+  const cleanToken = typeof idToken === 'string' ? idToken.trim() : '';
+  const apiKey = readFirebaseWebApiKey();
+  if (!cleanToken || !apiKey) return false;
+
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
+        apiKey
+      )}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: cleanToken }),
+      }
+    );
+    if (!resp.ok) return false;
+    const data = (await resp.json()) as {
+      users?: { email?: string; emailVerified?: boolean }[];
+    };
+    const account = data.users?.[0];
+    return Boolean(
+      account &&
+        account.emailVerified === true &&
+        typeof account.email === 'string' &&
+        account.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+    );
+  } catch {
+    return false;
+  }
 }
 
 function signAdminToken(): { token: string; expiresAt: number } {
@@ -518,15 +629,19 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Admin Password Login (server-verified + per-client rate-limited)
-  app.post('/api/admin/login', (req: Request, res: Response) => {
+  const getClientIp = (req: Request): string => {
     const forwarded = req.headers['x-forwarded-for'];
     const forwardedIp = Array.isArray(forwarded)
       ? forwarded[0]
       : typeof forwarded === 'string'
       ? forwarded.split(',')[0]?.trim()
       : '';
-    const clientIp = forwardedIp || req.ip || req.socket.remoteAddress || 'unknown';
+    return forwardedIp || req.ip || req.socket.remoteAddress || 'unknown';
+  };
+
+  // Admin Password Login (server-verified + per-client rate-limited)
+  app.post('/api/admin/login', (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
     const now = Date.now();
     const record = loginAttempts.get(clientIp);
     if (record && record.resetAt > now && record.count >= MAX_LOGIN_ATTEMPTS) {
@@ -550,6 +665,108 @@ async function startServer(): Promise<void> {
     loginAttempts.delete(clientIp);
     const { token, expiresAt } = signAdminToken();
     res.json({ token, expiresAt });
+  });
+
+  // Admin Google Owner Unlock (verifies Firebase ID token against Google Identity Toolkit)
+  app.post('/api/admin/google-login', async (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    const now = Date.now();
+    const record = loginAttempts.get(clientIp);
+    if (record && record.resetAt > now && record.count >= MAX_LOGIN_ATTEMPTS) {
+      res.status(429).json({
+        error: 'Too many authentication attempts. Please wait 5 minutes and try again.',
+      });
+      return;
+    }
+
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken : '';
+    const ok = await verifyOwnerGoogleIdToken(idToken);
+    if (!ok) {
+      const nextCount = record && record.resetAt > now ? record.count + 1 : 1;
+      loginAttempts.set(clientIp, {
+        count: nextCount,
+        resetAt: record && record.resetAt > now ? record.resetAt : now + LOGIN_WINDOW_MS,
+      });
+      res.status(401).json({
+        error: `Google verification failed. Please sign in with ${ADMIN_EMAIL}.`,
+      });
+      return;
+    }
+
+    loginAttempts.delete(clientIp);
+    const { token, expiresAt } = signAdminToken();
+    res.json({ token, expiresAt });
+  });
+
+  // Change Admin Password (authenticated with active token + current password)
+  app.post('/api/admin/change-password', requireAdminAuth, (req: Request, res: Response) => {
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword = normalizePasswordInput(req.body?.newPassword);
+
+    if (!verifyAdminPassword(currentPassword)) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      res.status(400).json({
+        error: 'New password must be between 6 and 128 characters.',
+      });
+      return;
+    }
+
+    saveCustomAdminPassword(newPassword);
+    const { token, expiresAt } = signAdminToken();
+    res.json({
+      token,
+      expiresAt,
+      message: 'Admin password updated permanently.',
+    });
+  });
+
+  // Reset / Change Admin Password using Verified Store Owner Google Account
+  app.post('/api/admin/reset-password-google', async (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    const now = Date.now();
+    const record = loginAttempts.get(clientIp);
+    if (record && record.resetAt > now && record.count >= MAX_LOGIN_ATTEMPTS) {
+      res.status(429).json({
+        error: 'Too many attempts. Please wait 5 minutes and try again.',
+      });
+      return;
+    }
+
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken : '';
+    const newPassword = normalizePasswordInput(req.body?.newPassword);
+
+    const ok = await verifyOwnerGoogleIdToken(idToken);
+    if (!ok) {
+      const nextCount = record && record.resetAt > now ? record.count + 1 : 1;
+      loginAttempts.set(clientIp, {
+        count: nextCount,
+        resetAt: record && record.resetAt > now ? record.resetAt : now + LOGIN_WINDOW_MS,
+      });
+      res.status(401).json({
+        error: `Only the verified store owner (${ADMIN_EMAIL}) can reset the admin password.`,
+      });
+      return;
+    }
+
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      res.status(400).json({
+        error: 'New password must be between 6 and 128 characters.',
+      });
+      return;
+    }
+
+    loginAttempts.delete(clientIp);
+    saveCustomAdminPassword(newPassword);
+    const { token, expiresAt } = signAdminToken();
+    res.json({
+      token,
+      expiresAt,
+      message: 'New admin password saved and dashboard unlocked.',
+    });
   });
 
   app.get('/api/admin/session', requireAdminAuth, (_req: Request, res: Response) => {

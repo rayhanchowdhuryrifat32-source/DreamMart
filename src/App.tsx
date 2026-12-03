@@ -25,7 +25,14 @@ import { WishlistView } from './components/WishlistView';
 import { OrderTrackingView } from './components/OrderTrackingView';
 import { AdminLoginView } from './components/AdminLoginView';
 import { AdminPanelView } from './components/AdminPanelView';
-import { subscribeToCloudCatalog } from './services/firestoreCatalog';
+import {
+  connectCloudAdminWithGoogle,
+  parseFirestoreErrorMessage,
+  saveCloudAdminPasswordCredential,
+  subscribeToCloudCatalog,
+  updateStaticHostPasswordWithCurrent,
+  verifyStaticHostAdminPassword,
+} from './services/firestoreCatalog';
 
 function isAdminPath(pathname: string): boolean {
   return pathname === '/admin' || pathname.startsWith('/admin/');
@@ -340,22 +347,176 @@ function MainApp() {
     // Firestore onSnapshot keeps adminProducts and storefront catalog synced automatically.
   }, []);
 
+  const cleanPasswordInput = (raw: string) =>
+    raw.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').trim();
+
   const handlePasswordLogin = useCallback(async (password: string) => {
-    const res = await fetch('/api/admin/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: password.trim() }),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      token?: string;
-      error?: string;
-    };
-    if (!res.ok || !data.token) {
+    const cleanPassword = cleanPasswordInput(password);
+    let endpointAvailable = false;
+
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: cleanPassword }),
+      });
+
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json') && res.status !== 404) {
+        endpointAvailable = true;
+        const data = (await res.json().catch(() => ({}))) as {
+          token?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.token) {
+          throw new Error(
+            data.error || 'Incorrect administrator password. Please try again.'
+          );
+        }
+        setAdminToken(data.token);
+        return;
+      }
+    } catch (err) {
+      if (endpointAvailable && err instanceof Error) {
+        throw err;
+      }
+    }
+
+    // Fallback for pure-static hosting (e.g. Netlify static site without backend server):
+    // Verify via Web Crypto PBKDF2-SHA256 digest & Firestore owner credential when signed in.
+    const staticOk = await verifyStaticHostAdminPassword(cleanPassword);
+    if (!staticOk) {
+      throw new Error('Incorrect administrator password. Please try again.');
+    }
+    setAdminToken('static-verified-session');
+  }, []);
+
+  const handleGoogleOwnerLogin = useCallback(async () => {
+    let user;
+    try {
+      user = await connectCloudAdminWithGoogle();
+    } catch (err) {
       throw new Error(
-        data.error || 'Incorrect administrator password. Please try again.'
+        parseFirestoreErrorMessage(
+          err,
+          'Could not sign in with the store owner Google account.'
+        )
       );
     }
-    setAdminToken(data.token);
+    const idToken = await user.getIdToken(true);
+    try {
+      const res = await fetch('/api/admin/google-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = (await res.json().catch(() => ({}))) as {
+          token?: string;
+          error?: string;
+        };
+        if (res.ok && data.token) {
+          setAdminToken(data.token);
+          return;
+        }
+        if (!res.ok && res.status !== 404) {
+          throw new Error(data.error || 'Google owner verification failed.');
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('Google owner')) {
+        throw err;
+      }
+    }
+    // Fallback when static preview host lacks /api routes: Firebase Auth already verified owner email
+    setAdminToken('firebase-owner-session');
+  }, []);
+
+  const handleChangePasswordWithCurrent = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      const cleanCurrent = cleanPasswordInput(currentPassword);
+      const cleanNew = cleanPasswordInput(newPassword);
+
+      let backendHandled = false;
+      try {
+        const loginRes = await fetch('/api/admin/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: cleanCurrent }),
+        });
+        const loginCt = loginRes.headers.get('content-type') || '';
+        if (loginCt.includes('application/json') && loginRes.status !== 404) {
+          const loginData = (await loginRes.json().catch(() => ({}))) as {
+            token?: string;
+            error?: string;
+          };
+          if (!loginRes.ok || !loginData.token) {
+            backendHandled = true;
+            throw new Error(
+              loginData.error || 'Current password is incorrect.'
+            );
+          }
+
+          const changeRes = await fetch('/api/admin/change-password', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${loginData.token}`,
+            },
+            body: JSON.stringify({
+              currentPassword: cleanCurrent,
+              newPassword: cleanNew,
+            }),
+          });
+          const changeCt = changeRes.headers.get('content-type') || '';
+          if (changeCt.includes('application/json') && changeRes.status !== 404) {
+            backendHandled = true;
+            const changeData = (await changeRes.json().catch(() => ({}))) as {
+              token?: string;
+              error?: string;
+            };
+            if (!changeRes.ok || !changeData.token) {
+              throw new Error(
+                changeData.error || 'Failed to update administrator password.'
+              );
+            }
+            // Mirror hashed PBKDF2 credential for static fallback consistency
+            await updateStaticHostPasswordWithCurrent(cleanCurrent, cleanNew).catch(
+              () => undefined
+            );
+            setAdminToken(changeData.token);
+            setToast({
+              title: 'Admin Password Updated',
+              body: 'Your new administrator password is saved and active.',
+            });
+            return;
+          }
+        }
+      } catch (err) {
+        if (backendHandled && err instanceof Error) {
+          throw err;
+        }
+      }
+
+      await updateStaticHostPasswordWithCurrent(cleanCurrent, cleanNew);
+      setAdminToken('static-verified-session');
+      setToast({
+        title: 'Admin Password Updated',
+        body: 'Your new administrator password is saved and active.',
+      });
+    },
+    []
+  );
+
+  const handleResetPasswordWithGoogle = useCallback(async (newPassword: string) => {
+    const cleanNew = cleanPasswordInput(newPassword);
+    const result = await saveCloudAdminPasswordCredential(cleanNew);
+    setAdminToken(result.newToken || 'firebase-owner-session');
+    setToast({
+      title: 'Admin Password Changed',
+      body: 'Your new password hash has been saved in Firestore and Admin is unlocked.',
+    });
   }, []);
 
   const handleAdminSignOut = useCallback(() => {
@@ -490,6 +651,9 @@ function MainApp() {
       return (
         <AdminLoginView
           onPasswordLogin={handlePasswordLogin}
+          onGoogleOwnerLogin={handleGoogleOwnerLogin}
+          onChangePasswordWithCurrent={handleChangePasswordWithCurrent}
+          onResetPasswordWithGoogle={handleResetPasswordWithGoogle}
           onGoStorefront={() => navigatePath('/')}
         />
       );
@@ -502,6 +666,7 @@ function MainApp() {
         storeSettings={storeSettings}
         cloudHasData={cloudHasData}
         onCatalogMutated={refreshAdminCatalog}
+        onTokenUpdated={setAdminToken}
         onSignOut={handleAdminSignOut}
         onSessionExpired={handleAdminSignOut}
         onGoStorefront={() => navigatePath('/')}
