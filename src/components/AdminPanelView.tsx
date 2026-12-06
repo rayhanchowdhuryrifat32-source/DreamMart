@@ -1,5 +1,6 @@
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
   BarChart3,
@@ -12,6 +13,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Globe,
   ImagePlus,
   KeyRound,
   Lock,
@@ -50,6 +52,7 @@ import {
   CATEGORY_SUBCATEGORIES,
   DEFAULT_DELIVERY_CHARGES,
   DEFAULT_RETURN_POLICY_RULES,
+  DEFAULT_STORE_LOGO_URL,
   DEFAULT_WHATSAPP_NUMBER,
   FIXED_CATEGORIES,
   getEffectivePrice,
@@ -74,7 +77,7 @@ interface AdminPanelViewProps {
   onGoStorefront: () => void;
 }
 
-type AdminSection = 'overview' | 'products' | 'settings';
+type AdminSection = 'overview' | 'products' | 'seo' | 'settings';
 
 export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   adminToken,
@@ -150,6 +153,17 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     text: string;
   } | null>(null);
 
+  // SEO & OpenGraph State
+  const [sSeoTitle, setSSeoTitle] = useState('');
+  const [sSeoDescription, setSSeoDescription] = useState('');
+  const [sOgImageUrl, setSOgImageUrl] = useState('');
+  const [uploadingOgImage, setUploadingOgImage] = useState(false);
+  const [savingSeo, setSavingSeo] = useState(false);
+  const [seoMsg, setSeoMsg] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
   // Admin Password Change Modal State
   const [changePassModalOpen, setChangePassModalOpen] = useState(false);
   const [adminCredMeta, setAdminCredMeta] = useState<AdminCredentialMeta | null>(null);
@@ -183,6 +197,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       setSFacebook(storeSettings.facebookUrl || '');
       setSInstagram(storeSettings.instagramUrl || '');
       setSYoutube(storeSettings.youtubeUrl || '');
+      setSSeoTitle(storeSettings.seoTitle || '');
+      setSSeoDescription(storeSettings.seoDescription || '');
+      setSOgImageUrl(storeSettings.ogImageUrl || '');
     }
   }, [storeSettings]);
 
@@ -419,7 +436,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       if (editingProduct && cloudAuthorized) {
         const cleanName = pName.trim().slice(0, BLUEPRINT_LIMITS.PRODUCT_NAME_MAX);
         const cleanSku = pSku.trim().slice(0, BLUEPRINT_LIMITS.SKU_MAX);
-        const cleanDesc = pDesc.trim().slice(0, BLUEPRINT_LIMITS.DESCRIPTION_MAX);
+        const cleanDesc = pDesc
+          .replace(/\r\n/g, '\n')
+          .slice(0, BLUEPRINT_LIMITS.DESCRIPTION_MAX);
         const cleanSubcategory = pSubcategory
           .trim()
           .slice(0, BLUEPRINT_LIMITS.SUBCATEGORY_MAX);
@@ -431,7 +450,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         const canAutoSave =
           cleanName.length >= 2 &&
           BLUEPRINT_LIMITS.SKU_PATTERN.test(cleanSku) &&
-          cleanDesc.length >= 5 &&
+          cleanDesc.trim().length >= 5 &&
           Number.isFinite(parsedPrice) &&
           parsedPrice >= 0 &&
           (parsedDiscount === undefined ||
@@ -539,7 +558,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
     const cleanName = pName.trim().slice(0, BLUEPRINT_LIMITS.PRODUCT_NAME_MAX);
     const cleanSku = pSku.trim().slice(0, BLUEPRINT_LIMITS.SKU_MAX);
-    const cleanDesc = pDesc.trim().slice(0, BLUEPRINT_LIMITS.DESCRIPTION_MAX);
+    const cleanDesc = pDesc
+      .replace(/\r\n/g, '\n')
+      .slice(0, BLUEPRINT_LIMITS.DESCRIPTION_MAX);
     const cleanSubcategory = pSubcategory
       .trim()
       .slice(0, BLUEPRINT_LIMITS.SUBCATEGORY_MAX);
@@ -556,7 +577,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       setFormError('SKU can only contain letters, numbers, hyphens, and underscores.');
       return;
     }
-    if (cleanDesc.length < 5) {
+    if (cleanDesc.trim().length < 5) {
       setFormError('Description must be at least 5 characters.');
       return;
     }
@@ -715,6 +736,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           returnPolicyRule2: DEFAULT_RETURN_POLICY_RULES.rule2,
           returnPolicyRule3: DEFAULT_RETURN_POLICY_RULES.rule3,
           orderContactInfo: sContactInfo.trim(),
+          seoTitle: sSeoTitle.trim(),
+          seoDescription: sSeoDescription.trim(),
+          ogImageUrl: sOgImageUrl.trim(),
         });
         await onCatalogMutated();
         setSettingsMsg({
@@ -798,6 +822,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         returnPolicyRule2: DEFAULT_RETURN_POLICY_RULES.rule2,
         returnPolicyRule3: DEFAULT_RETURN_POLICY_RULES.rule3,
         orderContactInfo: sContactInfo.trim(),
+        seoTitle: sSeoTitle.trim(),
+        seoDescription: sSeoDescription.trim(),
+        ogImageUrl: sOgImageUrl.trim(),
       });
       await onCatalogMutated();
       setSettingsMsg({
@@ -811,6 +838,109 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       });
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleOgImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingOgImage(true);
+    setSeoMsg({
+      type: 'success',
+      text: `Optimizing OpenGraph image "${file.name}" (~50–100 KB target)...`,
+    });
+    try {
+      const result = await withImageTimeout(
+        uploadPermanentProductImageWithMeta(file, 'branding'),
+        15000,
+        `Image upload timed out for "${file.name}". Please choose a valid JPG, PNG, or WEBP image.`
+      );
+      setSOgImageUrl(result.url);
+      setSeoMsg({
+        type: 'success',
+        text: `OpenGraph image optimized (${result.kbSize} KB). Click Save SEO & OpenGraph to publish.`,
+      });
+    } catch (err) {
+      setSeoMsg({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'OpenGraph image upload failed. You can paste an HTTPS image URL instead.',
+      });
+    } finally {
+      setUploadingOgImage(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSaveSeoSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSeoMsg(null);
+
+    const normalizedWa =
+      normalizeBdMobile(sWhatsapp) ||
+      normalizeBdMobile(storeSettings?.whatsappNumber || DEFAULT_WHATSAPP_NUMBER) ||
+      '01336729379';
+    const cleanOgUrl = sOgImageUrl.trim();
+    if (cleanOgUrl && !isSafeImageReference(cleanOgUrl)) {
+      setSeoMsg({
+        type: 'error',
+        text: 'Please provide a valid HTTPS image URL or upload an image file for OpenGraph.',
+      });
+      return;
+    }
+
+    const insideFee = Number(sInsideDhaka);
+    const subDhakaFee = Number(sSubDhaka);
+    const outsideFee = Number(sOutsideDhaka);
+
+    setSavingSeo(true);
+    try {
+      await saveCloudStoreSettings({
+        storeName: (sStoreName.trim() || storeSettings?.storeName || 'DreamMart').slice(0, 100),
+        storeLogoUrl: sStoreLogoUrl.trim(),
+        storeContactNumber: sContactPhone.trim(),
+        storeAddress: sAddress.trim(),
+        facebookUrl: sFacebook.trim(),
+        instagramUrl: sInstagram.trim(),
+        youtubeUrl: sYoutube.trim(),
+        whatsappNumber: normalizedWa,
+        insideDhakaCharge:
+          Number.isFinite(insideFee) && insideFee >= 0 && insideFee <= 50000
+            ? insideFee
+            : DEFAULT_DELIVERY_CHARGES.inside_dhaka,
+        subDhakaCharge:
+          Number.isFinite(subDhakaFee) && subDhakaFee >= 0 && subDhakaFee <= 50000
+            ? subDhakaFee
+            : DEFAULT_DELIVERY_CHARGES.sub_dhaka,
+        outsideDhakaCharge:
+          Number.isFinite(outsideFee) && outsideFee >= 0 && outsideFee <= 50000
+            ? outsideFee
+            : DEFAULT_DELIVERY_CHARGES.outside_dhaka,
+        returnPolicyRule1: DEFAULT_RETURN_POLICY_RULES.rule1,
+        returnPolicyRule2: DEFAULT_RETURN_POLICY_RULES.rule2,
+        returnPolicyRule3: DEFAULT_RETURN_POLICY_RULES.rule3,
+        orderContactInfo: sContactInfo.trim(),
+        seoTitle: sSeoTitle.trim().slice(0, BLUEPRINT_LIMITS.SEO_TITLE_MAX),
+        seoDescription: sSeoDescription.trim().slice(0, BLUEPRINT_LIMITS.SEO_DESCRIPTION_MAX),
+        ogImageUrl: cleanOgUrl.slice(0, BLUEPRINT_LIMITS.IMAGE_URL_MAX),
+      });
+      await onCatalogMutated();
+      setSeoMsg({
+        type: 'success',
+        text: 'SEO meta title, description, and OpenGraph image saved & synced live.',
+      });
+    } catch (err) {
+      setSeoMsg({
+        type: 'error',
+        text: parseFirestoreErrorMessage(
+          err,
+          'Failed to save SEO & OpenGraph settings permanently.'
+        ),
+      });
+    } finally {
+      setSavingSeo(false);
     }
   };
 
@@ -894,6 +1024,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const navItems: { id: AdminSection; label: string; icon: React.ReactNode }[] = [
     { id: 'products', label: 'Product Inventory', icon: <Package className="w-4 h-4" /> },
     { id: 'overview', label: 'Dashboard Overview', icon: <BarChart3 className="w-4 h-4" /> },
+    { id: 'seo', label: 'SEO & OpenGraph', icon: <Globe className="w-4 h-4" /> },
     { id: 'settings', label: 'Settings & Password', icon: <Settings className="w-4 h-4" /> },
   ];
 
@@ -905,11 +1036,30 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       <aside className="w-full md:w-64 bg-white border-b md:border-b-0 md:border-r border-zinc-200 shrink-0 flex flex-col justify-between">
         <div className="p-4 sm:p-5 space-y-4 sm:space-y-5">
           <div className="flex items-center justify-between md:block space-y-0.5 gap-2">
-            <div className="min-w-0">
-              <p className="font-display text-xl font-bold text-[#0F5C58] truncate">
-                {storeSettings?.storeName || 'DreamMart'}
-              </p>
-              <p className="text-xs text-zinc-500">Admin Control Panel</p>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <motion.div
+                whileHover={{ rotate: [0, -6, 6, 0], scale: 1.06 }}
+                transition={{ duration: 0.4 }}
+                className="w-9 h-9 rounded-full overflow-hidden border border-[#0F5C58]/20 shadow-2xs shrink-0 bg-[#E6F4F3] flex items-center justify-center"
+              >
+                <img
+                  src={storeSettings?.storeLogoUrl?.trim() || DEFAULT_STORE_LOGO_URL}
+                  alt={storeSettings?.storeName || 'DreamMart'}
+                  referrerPolicy="no-referrer"
+                  className={
+                    (storeSettings?.storeLogoUrl?.trim() || DEFAULT_STORE_LOGO_URL) ===
+                    DEFAULT_STORE_LOGO_URL
+                      ? 'w-full h-full object-cover scale-[1.36]'
+                      : 'w-full h-full object-cover'
+                  }
+                />
+              </motion.div>
+              <div className="min-w-0">
+                <p className="font-display text-xl font-bold text-[#0F5C58] truncate">
+                  {storeSettings?.storeName || 'DreamMart'}
+                </p>
+                <p className="text-xs text-zinc-500">Admin Control Panel</p>
+              </div>
             </div>
             <div className="flex items-center gap-2.5 md:hidden shrink-0">
               <button
@@ -931,7 +1081,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             </div>
           </div>
 
-          <nav className="grid grid-cols-1 sm:grid-cols-3 md:grid-cols-1 gap-1.5">
+          <nav className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-1 gap-1.5">
             {navItems.map((item) => {
               const active = section === item.id;
               return (
@@ -1115,9 +1265,17 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             </div>
           )}
 
+          <AnimatePresence mode="wait">
           {/* SECTION A: DASHBOARD OVERVIEW */}
           {section === 'overview' && (
-            <div className="space-y-8">
+            <motion.div
+              key="admin-overview"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              className="space-y-8"
+            >
               <div>
                 <h1 className="font-display text-2xl font-bold text-zinc-900">
                   Dashboard Overview
@@ -1128,30 +1286,54 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               </div>
 
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <div className="bg-white border border-zinc-200 rounded-xl p-5">
+                <motion.div
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.26, delay: 0.03 }}
+                  whileHover={{ y: -2 }}
+                  className="bg-white border border-zinc-200 rounded-xl p-5 shadow-2xs"
+                >
                   <p className="text-xs text-zinc-500">Total Products</p>
                   <p className="text-2xl font-bold text-zinc-900 mt-1.5 font-mono tabular-nums">
                     {metrics.totalProducts}
                   </p>
-                </div>
-                <div className="bg-white border border-zinc-200 rounded-xl p-5">
+                </motion.div>
+                <motion.div
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.26, delay: 0.07 }}
+                  whileHover={{ y: -2 }}
+                  className="bg-white border border-zinc-200 rounded-xl p-5 shadow-2xs"
+                >
                   <p className="text-xs text-zinc-500">Active Products</p>
                   <p className="text-2xl font-bold text-[#0F5C58] mt-1.5 font-mono tabular-nums">
                     {metrics.activeProducts}
                   </p>
-                </div>
-                <div className="bg-white border border-zinc-200 rounded-xl p-5">
+                </motion.div>
+                <motion.div
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.26, delay: 0.11 }}
+                  whileHover={{ y: -2 }}
+                  className="bg-white border border-zinc-200 rounded-xl p-5 shadow-2xs"
+                >
                   <p className="text-xs text-zinc-500">Low Stock (≤ 5)</p>
                   <p className="text-2xl font-bold text-[#D94A32] mt-1.5 font-mono tabular-nums">
                     {metrics.lowStockProducts}
                   </p>
-                </div>
-                <div className="bg-white border border-zinc-200 rounded-xl p-5">
+                </motion.div>
+                <motion.div
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.26, delay: 0.15 }}
+                  whileHover={{ y: -2 }}
+                  className="bg-white border border-zinc-200 rounded-xl p-5 shadow-2xs"
+                >
                   <p className="text-xs text-zinc-500">Categories Covered</p>
                   <p className="text-2xl font-bold text-zinc-900 mt-1.5 font-mono tabular-nums">
                     {metrics.categoriesCovered} / 13
                   </p>
-                </div>
+                </motion.div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6 min-w-0">
@@ -1236,12 +1418,19 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   </div>
                 </div>
               </div>
-            </div>
+            </motion.div>
           )}
 
           {/* SECTION B: PRODUCT MANAGEMENT */}
           {section === 'products' && (
-            <div className="space-y-4">
+            <motion.div
+              key="admin-products"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              className="space-y-4"
+            >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white border border-zinc-200 rounded-xl p-4 sm:p-5">
                 <div className="flex flex-col sm:flex-row gap-3 flex-1">
                   <div className="relative flex-1 max-w-md">
@@ -1343,6 +1532,14 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             <p className="text-[11px] font-mono text-zinc-500 mt-0.5 truncate">
                               {prod.sku} · {CATEGORY_LABELS[prod.category]}
                             </p>
+                            {prod.description && (
+                              <p
+                                dir="auto"
+                                className="font-sans text-[11px] text-zinc-600 mt-1 line-clamp-2 whitespace-pre-wrap break-words"
+                              >
+                                {prod.description}
+                              </p>
+                            )}
                             {prod.badge && (
                               <span className="inline-block mt-1 px-1.5 py-0.5 bg-[#F89F8D]/25 text-[#9B2C1B] text-[10px] font-semibold rounded">
                                 {prod.badge}
@@ -1493,11 +1690,19 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                     alt={prod.name}
                                   />
                                 </div>
-                                <div className="min-w-0">
-                                  <p className="font-semibold text-zinc-900 truncate max-w-[220px]">
+                                <div className="min-w-0 max-w-[240px]">
+                                  <p dir="auto" className="font-sans font-semibold text-zinc-900 truncate">
                                     {prod.name}
                                   </p>
                                   <p className="text-xs font-mono text-zinc-500">{prod.sku}</p>
+                                  {prod.description && (
+                                    <p
+                                      dir="auto"
+                                      className="font-sans text-[11px] text-zinc-500 truncate mt-0.5"
+                                    >
+                                      {prod.description}
+                                    </p>
+                                  )}
                                 </div>
                               </div>
                             </td>
@@ -1653,12 +1858,223 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   </div>
                 )}
               </div>
-            </div>
+            </motion.div>
           )}
 
-          {/* SECTION C: STORE SETTINGS */}
+          {/* SECTION C: SEO & OPENGRAPH METADATA */}
+          {section === 'seo' && (
+            <motion.div
+              key="admin-seo"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              className="bg-white border border-zinc-200 rounded-xl p-6 sm:p-8 max-w-3xl space-y-6"
+            >
+              <div className="border-b border-zinc-200 pb-4">
+                <h2 className="text-lg font-bold text-zinc-900 flex items-center gap-2">
+                  <Globe className="w-5 h-5 text-[#0F5C58]" />
+                  <span>SEO Meta Tags &amp; OpenGraph Social Sharing</span>
+                </h2>
+                <p className="text-xs text-zinc-500 mt-1">
+                  Customize how your storefront appears in Google Search results and rich link previews on Facebook, WhatsApp, X, and LinkedIn.
+                </p>
+              </div>
+
+              <form onSubmit={handleSaveSeoSettings} className="space-y-6">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-zinc-700">
+                      Meta Title (Page &amp; og:title)
+                    </label>
+                    <span
+                      className={`text-[11px] font-mono tabular-nums ${
+                        sSeoTitle.trim().length > 60
+                          ? 'text-amber-600'
+                          : sSeoTitle.trim().length >= 30
+                          ? 'text-[#0F5C58]'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      {sSeoTitle.length}/{BLUEPRINT_LIMITS.SEO_TITLE_MAX} (30–60 ideal)
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    dir="auto"
+                    maxLength={BLUEPRINT_LIMITS.SEO_TITLE_MAX}
+                    value={sSeoTitle}
+                    onChange={(e) => setSSeoTitle(e.target.value)}
+                    placeholder={`${sStoreName || 'DreamMart'} — Curated WhatsApp-First Lifestyle Store`}
+                    className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-zinc-200 rounded-lg text-sm font-sans focus:outline-none focus:border-[#0F5C58] focus:bg-white"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-zinc-700">
+                      Meta Description (Search &amp; og:description)
+                    </label>
+                    <span
+                      className={`text-[11px] font-mono tabular-nums ${
+                        sSeoDescription.trim().length > 160
+                          ? 'text-amber-600'
+                          : sSeoDescription.trim().length >= 120
+                          ? 'text-[#0F5C58]'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      {sSeoDescription.length}/{BLUEPRINT_LIMITS.SEO_DESCRIPTION_MAX} (120–160 ideal)
+                    </span>
+                  </div>
+                  <textarea
+                    rows={3}
+                    dir="auto"
+                    maxLength={BLUEPRINT_LIMITS.SEO_DESCRIPTION_MAX}
+                    value={sSeoDescription}
+                    onChange={(e) => setSSeoDescription(e.target.value)}
+                    placeholder="Shop 13 curated fashion, winter, home, electronics, and gift categories with instant WhatsApp ordering and nationwide cash-on-delivery across Bangladesh."
+                    className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-zinc-200 rounded-lg text-sm font-sans leading-relaxed focus:outline-none focus:border-[#0F5C58] focus:bg-white"
+                  />
+                </div>
+
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-semibold text-zinc-700">
+                      OpenGraph Share Image (og:image / twitter:image)
+                    </label>
+                    {sOgImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setSOgImageUrl('')}
+                        className="text-[11px] font-medium text-red-600 hover:underline cursor-pointer"
+                      >
+                        Clear Image
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-zinc-500">
+                    Recommended 1200×630px landscape banner. Paste a public HTTPS image URL for best social crawler compatibility or upload directly from your device.
+                  </p>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <input
+                      type="text"
+                      value={sOgImageUrl}
+                      onChange={(e) => setSOgImageUrl(e.target.value)}
+                      placeholder="https://example.com/dreammart-og-banner.jpg"
+                      className="flex-1 min-w-0 px-3.5 py-2.5 bg-[#FAF8F5] border border-zinc-200 rounded-lg text-xs font-mono focus:outline-none focus:border-[#0F5C58] focus:bg-white"
+                    />
+                    <label className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-medium rounded-lg cursor-pointer shrink-0">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingOgImage ? 'Optimizing...' : 'Upload Image'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={uploadingOgImage}
+                        onChange={handleOgImageUpload}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Live Search & Social Card Previews */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2">
+                  <div className="bg-[#FAF8F5] border border-zinc-200 rounded-xl p-4 space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+                      Search Engine Preview
+                    </p>
+                    <div className="bg-white border border-zinc-200 rounded-lg p-3.5 space-y-1">
+                      <p className="text-[11px] text-zinc-500 truncate">
+                        {typeof window !== 'undefined' ? window.location.origin : 'https://dreammart.com'}
+                      </p>
+                      <p
+                        dir="auto"
+                        className="text-sm font-semibold text-blue-700 leading-snug line-clamp-2"
+                      >
+                        {sSeoTitle.trim() ||
+                          `${sStoreName || 'DreamMart'} — Curated WhatsApp-First Lifestyle Store`}
+                      </p>
+                      <p
+                        dir="auto"
+                        className="text-xs text-zinc-600 leading-relaxed line-clamp-3"
+                      >
+                        {sSeoDescription.trim() ||
+                          'Shop 13 curated fashion, winter, home, electronics, and gift categories with instant WhatsApp ordering and nationwide cash-on-delivery across Bangladesh.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="bg-[#FAF8F5] border border-zinc-200 rounded-xl p-4 space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+                      OpenGraph Social Card Preview
+                    </p>
+                    <div className="bg-white border border-zinc-200 rounded-lg overflow-hidden">
+                      <div className="aspect-[1200/630] bg-zinc-100 border-b border-zinc-200 flex items-center justify-center overflow-hidden">
+                        {sOgImageUrl.trim() && isSafeImageReference(sOgImageUrl.trim()) ? (
+                          <img
+                            src={sOgImageUrl.trim()}
+                            alt="OpenGraph preview"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <span className="text-xs text-zinc-400">
+                            No OpenGraph image selected
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-3 space-y-0.5">
+                        <p className="text-[10px] uppercase tracking-wide text-zinc-400">
+                          {typeof window !== 'undefined' ? window.location.hostname : 'dreammart.com'}
+                        </p>
+                        <p dir="auto" className="text-xs font-bold text-zinc-900 truncate">
+                          {sSeoTitle.trim() ||
+                            `${sStoreName || 'DreamMart'} — Curated WhatsApp-First Lifestyle Store`}
+                        </p>
+                        <p dir="auto" className="text-[11px] text-zinc-600 line-clamp-2">
+                          {sSeoDescription.trim() ||
+                            'Shop 13 curated fashion, winter, home, electronics, and gift categories with instant WhatsApp ordering.'}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {seoMsg && (
+                  <div
+                    className={`rounded-lg px-4 py-3 text-xs font-medium flex items-center gap-2 border ${
+                      seoMsg.type === 'success'
+                        ? 'bg-teal-50 border-teal-200 text-[#0F5C58]'
+                        : 'bg-red-50 border-red-200 text-red-800'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{seoMsg.text}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={savingSeo || uploadingOgImage}
+                  className="px-6 py-3 bg-[#0F5C58] hover:bg-[#0B4643] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {savingSeo ? 'Saving SEO Settings...' : 'Save SEO & OpenGraph'}
+                </button>
+              </form>
+            </motion.div>
+          )}
+
+          {/* SECTION D: STORE SETTINGS */}
           {section === 'settings' && (
-            <div className="bg-white border border-zinc-200 rounded-xl p-6 sm:p-8 max-w-3xl">
+            <motion.div
+              key="admin-settings"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              className="bg-white border border-zinc-200 rounded-xl p-6 sm:p-8 max-w-3xl"
+            >
               <div className="border-b border-zinc-200 pb-4 mb-6">
                 <h2 className="text-lg font-bold text-zinc-900">
                   Store Settings, WhatsApp Number &amp; 3-Zone Delivery Charges
@@ -1919,19 +2335,31 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   </button>
                 </div>
               </div>
-            </div>
+            </motion.div>
           )}
+          </AnimatePresence>
         </main>
       </div>
 
       {/* Create / Edit Product Modal */}
+      <AnimatePresence>
       {modalOpen && (
-        <div
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2 }}
           className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
           role="dialog"
           aria-modal="true"
         >
-          <div className="bg-white border border-zinc-200 rounded-2xl max-w-2xl w-full p-6 space-y-5 shadow-xl max-h-[92vh] overflow-y-auto">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 14 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 10 }}
+            transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+            className="bg-white border border-zinc-200 rounded-2xl max-w-2xl w-full p-6 space-y-5 shadow-xl max-h-[92vh] overflow-y-auto"
+          >
             <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
               <h2 className="text-lg font-bold text-zinc-900">
                 {editingProduct ? 'Edit Product' : 'Add New Product'}
@@ -2041,11 +2469,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   <input
                     type="text"
                     required
+                    dir="auto"
                     maxLength={BLUEPRINT_LIMITS.PRODUCT_NAME_MAX}
                     value={pName}
                     onChange={(e) => setPName(e.target.value)}
                     placeholder="e.g. Tailored Linen Overshirt"
-                    className="w-full px-3 py-2 bg-[#FAF8F5] border border-zinc-200 rounded-lg text-sm"
+                    className="w-full px-3 py-2 bg-[#FAF8F5] border border-zinc-200 rounded-lg text-sm font-sans"
                   />
                 </div>
                 <div>
@@ -2167,16 +2596,23 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-zinc-700 mb-1">
-                  Product Description *
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-medium text-zinc-700">
+                    Product Description, Specifications &amp; Size Chart *
+                  </label>
+                  <span className="text-[11px] text-zinc-400 tabular-nums">
+                    {pDesc.length}/{BLUEPRINT_LIMITS.DESCRIPTION_MAX}
+                  </span>
+                </div>
                 <textarea
-                  rows={3}
+                  rows={5}
                   required
+                  dir="auto"
                   maxLength={BLUEPRINT_LIMITS.DESCRIPTION_MAX}
                   value={pDesc}
                   onChange={(e) => setPDesc(e.target.value)}
-                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-zinc-200 rounded-lg text-sm"
+                  placeholder="Enter full English or Bengali (বাংলা) description, bullet points, specs, and size chart..."
+                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-zinc-200 rounded-lg text-sm font-sans leading-[1.7] [tab-size:4]"
                 />
               </div>
 
@@ -2278,19 +2714,31 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Secure Change Password Modal (Firestore admin_credentials/primary) */}
+      <AnimatePresence>
       {changePassModalOpen && (
-        <div
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2 }}
           className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
           role="dialog"
           aria-modal="true"
           aria-labelledby="change-password-modal-title"
         >
-          <div className="bg-white border border-zinc-200 rounded-2xl max-w-md w-full p-6 space-y-5 shadow-xl max-h-[92vh] overflow-y-auto">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 14 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 10 }}
+            transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+            className="bg-white border border-zinc-200 rounded-2xl max-w-md w-full p-6 space-y-5 shadow-xl max-h-[92vh] overflow-y-auto"
+          >
             <div className="flex items-start justify-between gap-3 border-b border-zinc-200 pb-3.5">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-center text-[#0F5C58] shrink-0">
@@ -2445,9 +2893,10 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
     </div>
   );
 };

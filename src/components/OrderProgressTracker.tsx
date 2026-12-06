@@ -5,7 +5,7 @@ import {
   PackageCheck,
   Truck,
 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   LOCAL_ORDER_STATUSES,
   LocalOrderStatus,
@@ -163,10 +163,12 @@ export const OrderProgressTracker: React.FC<OrderProgressTrackerProps> = ({
             const StageIcon = stage.Icon;
 
             return (
-              <button
+              <motion.button
                 key={stage.id}
                 type="button"
                 aria-pressed={isCurrent}
+                whileHover={{ y: -2 }}
+                whileTap={{ scale: 0.96 }}
                 onClick={() => onSelectStatus(stage.id)}
                 className={`group flex flex-col items-start sm:items-center text-left sm:text-center p-2.5 sm:p-2 rounded-xl border sm:border-transparent transition-colors duration-150 cursor-pointer min-h-[44px] focus-visible:outline-2 focus-visible:outline-[#0F5C58] ${
                   isCurrent
@@ -205,28 +207,37 @@ export const OrderProgressTracker: React.FC<OrderProgressTrackerProps> = ({
                 <span className="text-[11px] text-zinc-500 leading-tight mt-0.5 line-clamp-1">
                   {stage.shortHint}
                 </span>
-              </button>
+              </motion.button>
             );
           })}
         </div>
       </div>
 
       {/* Active Stage Summary Footer (Clean surface + hairline border, no thick left bar) */}
-      <div className="bg-[#FAF8F5] border border-zinc-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div className="space-y-0.5">
-          <p className="text-xs font-semibold text-zinc-900">
-            {activeStage.stepNumber}. {activeStage.label} Status
-          </p>
-          <p className="text-xs text-zinc-600 leading-relaxed">
-            {activeStage.detailDescription}
-          </p>
-        </div>
-        {!isPreviewMode && statusUpdatedAtIso && (
-          <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
-            Updated {formatDateTime(statusUpdatedAtIso)}
-          </span>
-        )}
-      </div>
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={activeStage.id}
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+          className="bg-[#FAF8F5] border border-zinc-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+        >
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-zinc-900">
+              {activeStage.stepNumber}. {activeStage.label} Status
+            </p>
+            <p className="text-xs text-zinc-600 leading-relaxed">
+              {activeStage.detailDescription}
+            </p>
+          </div>
+          {!isPreviewMode && statusUpdatedAtIso && (
+            <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
+              Updated {formatDateTime(statusUpdatedAtIso)}
+            </span>
+          )}
+        </motion.div>
+      </AnimatePresence>
     </div>
   );
 };

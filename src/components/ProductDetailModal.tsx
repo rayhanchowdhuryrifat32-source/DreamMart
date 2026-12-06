@@ -380,9 +380,12 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 </div>
               </div>
 
-              <p className="text-sm text-zinc-600 leading-relaxed">
+              <div
+                dir="auto"
+                className="font-sans text-sm text-zinc-800 leading-[1.75] whitespace-pre-wrap break-words [overflow-wrap:anywhere] [tab-size:4] select-text"
+              >
                 {product.description}
-              </p>
+              </div>
 
               {/* Size Selector */}
               <div className="space-y-2">

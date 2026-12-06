@@ -187,7 +187,21 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
         <section className="relative border-b border-zinc-200 bg-gradient-to-b from-[#FAF8F5] to-[#F3EFE9] overflow-hidden">
           <div className="h-1 w-full bg-gradient-to-r from-[#0F5C58] via-[#D94A32] to-[#F89F8D] animate-gradient-shift" />
 
-          <div className="max-w-[1400px] mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-10 lg:py-14">
+          {/* Subtle ambient floating glow accents */}
+          <motion.div
+            aria-hidden="true"
+            animate={{ y: [0, -14, 0], opacity: [0.32, 0.5, 0.32] }}
+            transition={{ duration: 8, repeat: Infinity, ease: 'easeInOut' }}
+            className="pointer-events-none absolute -top-20 -left-24 w-72 h-72 rounded-full bg-[#0F5C58]/10 blur-3xl"
+          />
+          <motion.div
+            aria-hidden="true"
+            animate={{ y: [0, 16, 0], opacity: [0.28, 0.48, 0.28] }}
+            transition={{ duration: 9.5, repeat: Infinity, ease: 'easeInOut', delay: 1 }}
+            className="pointer-events-none absolute -bottom-24 -right-20 w-80 h-80 rounded-full bg-[#F89F8D]/20 blur-3xl"
+          />
+
+          <div className="relative z-10 max-w-[1400px] mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-10 lg:py-14">
             <div className="grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-6 lg:gap-8 items-stretch">
               {/* Left Panel: Animated Clothing Photography + CTA Text Overlay */}
               <motion.div
@@ -897,8 +911,10 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
               <p className="text-xs text-zinc-500 tabular-nums">
                 Showing {visibleProducts.length} of {filteredProducts.length} products
               </p>
-              <button
+              <motion.button
                 type="button"
+                whileHover={{ y: -2, scale: 1.02 }}
+                whileTap={{ scale: 0.97 }}
                 onClick={() => setVisibleLimit((prev) => prev + 24)}
                 className="inline-flex items-center gap-2 px-6 py-2.5 bg-white border border-zinc-300 hover:border-[#0F5C58] hover:text-[#0F5C58] text-zinc-900 text-xs sm:text-sm font-semibold rounded-xl transition-colors cursor-pointer shadow-2xs"
               >
@@ -906,7 +922,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                   Show More Products ({Math.min(24, filteredProducts.length - visibleProducts.length)} more)
                 </span>
                 <ArrowRight className="w-4 h-4" />
-              </button>
+              </motion.button>
             </div>
           )}
           </>
@@ -925,8 +941,11 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
           <div className="absolute top-0 inset-x-0 h-0.5 bg-gradient-to-r from-[#D94A32] via-[#F89F8D] to-[#0F5C58] animate-gradient-shift" />
 
           <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 0.2 }}
+            transition={{ duration: 0.38, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
             whileHover={{ y: -2 }}
-            transition={{ duration: 0.2 }}
             className="space-y-1.5 sm:space-y-2 pt-1 md:pt-0"
           >
             <p className="text-xs font-semibold text-[#D94A32] flex items-center gap-1.5">
@@ -941,8 +960,11 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
             </p>
           </motion.div>
           <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 0.2 }}
+            transition={{ duration: 0.38, delay: 0.13, ease: [0.16, 1, 0.3, 1] }}
             whileHover={{ y: -2 }}
-            transition={{ duration: 0.2 }}
             className="space-y-1.5 sm:space-y-2 pt-5 md:pt-0 md:pl-8"
           >
             <p className="text-xs font-semibold text-[#0F5C58] flex items-center gap-1.5">
@@ -957,8 +979,11 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
             </p>
           </motion.div>
           <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 0.2 }}
+            transition={{ duration: 0.38, delay: 0.21, ease: [0.16, 1, 0.3, 1] }}
             whileHover={{ y: -2 }}
-            transition={{ duration: 0.2 }}
             className="space-y-1.5 sm:space-y-2 pt-5 md:pt-0 md:pl-8"
           >
             <p className="text-xs font-semibold text-[#0F5C58] flex items-center gap-1.5">

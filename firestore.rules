@@ -47,6 +47,7 @@ service cloud.firestore {
           val == ''
           || val.matches('^https?://.*')
           || val.matches('^/src/assets/.*')
+          || val.matches('^/assets/.*')
           || val.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
         );
     }
@@ -84,7 +85,7 @@ service cloud.firestore {
         && (data.price is int || data.price is float) && data.price >= 0 && data.price <= 10000000
         && (!('discountPrice' in data) || ((data.discountPrice is int || data.discountPrice is float) && data.discountPrice >= 0 && data.discountPrice <= 10000000))
         && data.stock is int && data.stock >= 0 && data.stock <= 100000
-        && data.description is string && data.description.size() >= 5 && data.description.size() <= 1000
+        && data.description is string && data.description.size() >= 5 && data.description.size() <= 5000
         && (!('imageUrl' in data) || isSafeImageRef(data.imageUrl))
         && (!('images' in data) || (data.images is list && data.images.size() <= 6 && (data.images.size() == 0 || isSafeImageRef(data.images[0]))))
         && (!('svgKey' in data) || (data.svgKey is string && data.svgKey.size() <= 40))
@@ -99,7 +100,7 @@ service cloud.firestore {
 
     function isValidStoreSettings(data) {
       return data.keys().hasAll(['whatsappNumber', 'insideDhakaCharge', 'outsideDhakaCharge', 'returnPolicyRule1', 'returnPolicyRule2', 'returnPolicyRule3', 'orderContactInfo', 'updatedAt'])
-        && data.keys().hasOnly(['storeName', 'storeLogoUrl', 'storeContactNumber', 'storeAddress', 'facebookUrl', 'instagramUrl', 'youtubeUrl', 'whatsappNumber', 'insideDhakaCharge', 'subDhakaCharge', 'outsideDhakaCharge', 'returnPolicyRule1', 'returnPolicyRule2', 'returnPolicyRule3', 'orderContactInfo', 'updatedAt'])
+        && data.keys().hasOnly(['storeName', 'storeLogoUrl', 'storeContactNumber', 'storeAddress', 'facebookUrl', 'instagramUrl', 'youtubeUrl', 'whatsappNumber', 'insideDhakaCharge', 'subDhakaCharge', 'outsideDhakaCharge', 'returnPolicyRule1', 'returnPolicyRule2', 'returnPolicyRule3', 'orderContactInfo', 'seoTitle', 'seoDescription', 'ogImageUrl', 'updatedAt'])
         && (!('storeName' in data) || (data.storeName is string && data.storeName.size() >= 2 && data.storeName.size() <= 100))
         && (!('storeLogoUrl' in data) || isSafeImageRef(data.storeLogoUrl))
         && (!('storeContactNumber' in data) || (data.storeContactNumber is string && data.storeContactNumber.size() <= 24))
@@ -115,6 +116,9 @@ service cloud.firestore {
         && data.returnPolicyRule2 is string && data.returnPolicyRule2.size() >= 5 && data.returnPolicyRule2.size() <= 600
         && data.returnPolicyRule3 is string && data.returnPolicyRule3.size() >= 5 && data.returnPolicyRule3.size() <= 600
         && data.orderContactInfo is string && data.orderContactInfo.size() <= 300
+        && (!('seoTitle' in data) || (data.seoTitle is string && data.seoTitle.size() <= 120))
+        && (!('seoDescription' in data) || (data.seoDescription is string && data.seoDescription.size() <= 320))
+        && (!('ogImageUrl' in data) || isSafeImageRef(data.ogImageUrl))
         && data.updatedAt is timestamp;
     }
 

@@ -42,7 +42,7 @@ export function isSafeImageReference(val: string): boolean {
   const trimmed = val.trim();
   if (trimmed.length > BLUEPRINT_LIMITS.IMAGE_URL_MAX) return false;
   if (!trimmed) return true;
-  if (trimmed.startsWith('/src/assets/')) {
+  if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/assets/')) {
     return !trimmed.includes('..');
   }
   if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
@@ -224,6 +224,15 @@ function mapSettingsDoc(data: Record<string, unknown>): StoreSettings {
         : DEFAULT_RETURN_POLICY_RULES.rule3,
     orderContactInfo:
       typeof data.orderContactInfo === 'string' ? data.orderContactInfo : 'Daily 10:00 AM – 10:00 PM',
+    ...(typeof data.seoTitle === 'string' && data.seoTitle.trim()
+      ? { seoTitle: data.seoTitle.trim() }
+      : {}),
+    ...(typeof data.seoDescription === 'string' && data.seoDescription.trim()
+      ? { seoDescription: data.seoDescription.trim() }
+      : {}),
+    ...(typeof data.ogImageUrl === 'string' && data.ogImageUrl.trim()
+      ? { ogImageUrl: data.ogImageUrl.trim() }
+      : {}),
     updatedAt: toIsoTime(data.updatedAt),
   };
 }
@@ -354,7 +363,9 @@ function buildSanitizedCreateDoc(input: ProductSaveInput): Record<string, unknow
     : normalizeCategoryKey(String(input.category || ''));
   const subcategory = (input.subcategory || '').trim().slice(0, BLUEPRINT_LIMITS.SUBCATEGORY_MAX);
   const badge = (input.badge || '').trim().slice(0, BLUEPRINT_LIMITS.BADGE_MAX);
-  const description = input.description.trim().slice(0, BLUEPRINT_LIMITS.DESCRIPTION_MAX);
+  const description = input.description
+    .replace(/\r\n/g, '\n')
+    .slice(0, BLUEPRINT_LIMITS.DESCRIPTION_MAX);
   const price = Math.max(0, Math.min(10000000, Number(input.price) || 0));
   const stock = Math.max(0, Math.min(100000, Math.trunc(Number(input.stock) || 0)));
 
@@ -606,6 +617,17 @@ export async function saveCloudStoreSettings(settings: Omit<StoreSettings, 'upda
   }
   if (settings.youtubeUrl && isSafeSocialUrl(settings.youtubeUrl)) {
     cleanSettings.youtubeUrl = settings.youtubeUrl.trim();
+  }
+  if (settings.seoTitle && settings.seoTitle.trim()) {
+    cleanSettings.seoTitle = settings.seoTitle.trim().slice(0, BLUEPRINT_LIMITS.SEO_TITLE_MAX);
+  }
+  if (settings.seoDescription && settings.seoDescription.trim()) {
+    cleanSettings.seoDescription = settings.seoDescription
+      .trim()
+      .slice(0, BLUEPRINT_LIMITS.SEO_DESCRIPTION_MAX);
+  }
+  if (settings.ogImageUrl && isSafeImageReference(settings.ogImageUrl)) {
+    cleanSettings.ogImageUrl = settings.ogImageUrl.trim().slice(0, BLUEPRINT_LIMITS.IMAGE_URL_MAX);
   }
 
   try {

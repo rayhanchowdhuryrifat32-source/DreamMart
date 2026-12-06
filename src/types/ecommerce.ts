@@ -55,6 +55,9 @@ export interface StoreSettings {
   returnPolicyRule2: string;
   returnPolicyRule3: string;
   orderContactInfo: string;
+  seoTitle?: string;
+  seoDescription?: string;
+  ogImageUrl?: string;
   updatedAt?: unknown;
 }
 
@@ -104,6 +107,9 @@ export interface CartItem {
 
 export const DEFAULT_WHATSAPP_NUMBER = '+8801336729379';
 
+export const DEFAULT_STORE_LOGO_URL =
+  '/assets/aistudio/WhatsApp_Image_2026-12-06_at_10.18.50_PM_a865788c.jpeg';
+
 export const DEFAULT_DELIVERY_CHARGES: Record<DeliveryZone, number> = {
   inside_dhaka: 80,
   sub_dhaka: 100,
@@ -148,7 +154,7 @@ export const BLUEPRINT_LIMITS = {
   SUBCATEGORY_MAX: 60,
   BADGE_MAX: 24,
   SKU_MAX: 32,
-  DESCRIPTION_MAX: 1000,
+  DESCRIPTION_MAX: 5000,
   IMAGE_URL_MAX: 150000,
   PRODUCT_IMAGES_MAX: 6,
   VARIANTS_MAX: 10,
@@ -161,6 +167,8 @@ export const BLUEPRINT_LIMITS = {
   POLICY_RULE_MAX: 600,
   CONTACT_INFO_MAX: 300,
   SOCIAL_URL_MAX: 300,
+  SEO_TITLE_MAX: 120,
+  SEO_DESCRIPTION_MAX: 320,
 } as const;
 
 export const PRODUCT_BADGE_OPTIONS = [

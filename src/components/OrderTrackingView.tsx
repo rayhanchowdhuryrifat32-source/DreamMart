@@ -149,7 +149,12 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-8 items-start">
         {/* Left: Direct WhatsApp Order Inquiry Form */}
-        <div className="md:col-span-5 bg-white border border-zinc-200 rounded-2xl p-5 sm:p-6 space-y-5 min-w-0">
+        <motion.div
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.38, delay: 0.06, ease: [0.16, 1, 0.3, 1] }}
+          className="md:col-span-5 bg-white border border-zinc-200 rounded-2xl p-5 sm:p-6 space-y-5 min-w-0 shadow-2xs"
+        >
           <div className="space-y-1">
             <h2 className="text-lg font-bold text-zinc-900">
               Request Order Status on WhatsApp
@@ -199,7 +204,7 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
               <p className="text-xs text-red-600 font-medium">{lookupError}</p>
             )}
 
-            <a
+            <motion.a
               href={
                 canAskOnWhatsApp
                   ? buildInquiryUrl(orderRefInput.trim(), normalizedPhone || '')
@@ -207,6 +212,8 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
               }
               target={canAskOnWhatsApp ? '_blank' : undefined}
               rel={canAskOnWhatsApp ? 'noopener noreferrer' : undefined}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.98 }}
               onClick={handleInquiryCheck}
               className={`w-full inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold rounded-lg transition-colors ${
                 canAskOnWhatsApp
@@ -216,17 +223,22 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
             >
               <MessageCircle className="w-4 h-4" />
               <span>Ask Update on WhatsApp</span>
-            </a>
+            </motion.a>
 
             <div className="bg-[#FAF8F5] border border-zinc-200 rounded-lg p-3.5 flex items-start gap-2.5 text-xs text-zinc-700 leading-relaxed">
               <ShieldCheck className="w-4 h-4 text-[#0F5C58] shrink-0 mt-0.5" />
               <span>{RETURN_POLICY_STATEMENT_BN}</span>
             </div>
           </div>
-        </div>
+        </motion.div>
 
         {/* Right: Interactive Visual Progress Tracker + Local Saved Orders */}
-        <div className="md:col-span-7 min-w-0 bg-white border border-zinc-200 rounded-2xl p-5 sm:p-6 space-y-6">
+        <motion.div
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.38, delay: 0.14, ease: [0.16, 1, 0.3, 1] }}
+          className="md:col-span-7 min-w-0 bg-white border border-zinc-200 rounded-2xl p-5 sm:p-6 space-y-6 shadow-2xs"
+        >
           <div className="flex items-center justify-between border-b border-zinc-100 pb-3 gap-4">
             <div className="min-w-0">
               <h2 className="text-base font-bold text-zinc-900">
@@ -277,14 +289,17 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
             </div>
           ) : (
             <ul className="divide-y divide-zinc-100">
-              {filteredDrafts.map((draft) => {
+              {filteredDrafts.map((draft, idx) => {
                 const draftStatus: LocalOrderStatus = draft.status || 'Pending';
                 const isSelected = activeDraft?.id === draft.id;
                 const DraftIcon = STATUS_ICONS[draftStatus];
 
                 return (
-                  <li
+                  <motion.li
                     key={draft.id}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.28, delay: Math.min(idx * 0.04, 0.24) }}
                     className={`py-4 px-3 -mx-3 rounded-xl transition-colors ${
                       isSelected ? 'bg-[#FAF8F5]' : 'hover:bg-zinc-50/70'
                     }`}
@@ -389,12 +404,12 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                         </div>
                       </div>
                     )}
-                  </li>
+                  </motion.li>
                 );
               })}
             </ul>
           )}
-        </div>
+        </motion.div>
       </div>
     </motion.section>
   );

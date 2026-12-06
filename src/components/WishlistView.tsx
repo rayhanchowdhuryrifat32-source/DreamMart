@@ -58,8 +58,19 @@ export const WishlistView: React.FC<WishlistViewProps> = ({
       </div>
 
       {savedProducts.length === 0 ? (
-        <div className="bg-white border border-zinc-200 rounded-2xl p-8 sm:p-12 text-center space-y-4 max-w-xl mx-auto">
-          <Heart className="w-10 h-10 text-zinc-300 mx-auto stroke-[1.5]" />
+        <motion.div
+          initial={{ opacity: 0, scale: 0.96, y: 12 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+          className="bg-white border border-zinc-200 rounded-2xl p-8 sm:p-12 text-center space-y-4 max-w-xl mx-auto"
+        >
+          <motion.div
+            animate={{ scale: [1, 1.1, 1] }}
+            transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
+            className="inline-block"
+          >
+            <Heart className="w-10 h-10 text-[#D94A32]/55 mx-auto stroke-[1.5]" />
+          </motion.div>
           <h2 className="text-lg font-bold text-zinc-900">
             Your wishlist is currently empty
           </h2>
@@ -68,13 +79,14 @@ export const WishlistView: React.FC<WishlistViewProps> = ({
           </p>
           <motion.button
             type="button"
+            whileHover={{ y: -1, scale: 1.02 }}
             whileTap={{ scale: 0.97 }}
             onClick={onBrowseCatalog}
             className="px-5 py-2.5 bg-[#D94A32] hover:bg-[#C03D27] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
           >
             Explore Collection
           </motion.button>
-        </div>
+        </motion.div>
       ) : (
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-5">
           {savedProducts.map((product, idx) => {

@@ -5,6 +5,8 @@ import { INITIAL_CATALOG } from './data/seedCatalog';
 import {
   CartItem,
   CATEGORY_LABELS,
+  DEFAULT_STORE_LOGO_URL,
+  DEFAULT_WHATSAPP_NUMBER,
   FIXED_CATEGORIES,
   LocalOrderStatus,
   LocalWhatsAppDraft,
@@ -14,7 +16,7 @@ import {
   RETURN_POLICY_STATEMENT_BN,
   StoreSettings,
 } from './types/ecommerce';
-import { containsBengaliScript } from './utils/formatters';
+import { toWhatsAppInternationalNumber } from './utils/formatters';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppView, Header } from './components/Header';
 import { StorefrontView } from './components/StorefrontView';
@@ -48,40 +50,11 @@ function isSafeExternalUrl(url?: string): boolean {
   }
 }
 
-function normalizeProductToEnglish(id: string, raw: Omit<Product, 'id'>): Product {
+function normalizeProductRecord(id: string, raw: Omit<Product, 'id'>): Product {
   const normalizedCategory = normalizeCategoryKey(String(raw.category || ''));
-  const seedMatch =
-    INITIAL_CATALOG.find((s) => s.id === id) ||
-    INITIAL_CATALOG.find((s) => s.category === normalizedCategory);
-
-  const displayName =
-    containsBengaliScript(raw.name) && raw.nameEn
-      ? raw.nameEn
-      : containsBengaliScript(raw.name) && seedMatch
-      ? seedMatch.name
-      : raw.name;
-
-  const displayDescription = containsBengaliScript(raw.description)
-    ? seedMatch?.description || `${displayName} in ${CATEGORY_LABELS[normalizedCategory]}.`
-    : raw.description;
-
-  const cleanColors =
-    Array.isArray(raw.colors) && raw.colors.some((c) => containsBengaliScript(c))
-      ? seedMatch?.colors || ['Standard']
-      : raw.colors;
-
-  const cleanVariants =
-    Array.isArray(raw.variants) && raw.variants.some((v) => containsBengaliScript(v))
-      ? seedMatch?.variants || ['Standard']
-      : raw.variants;
-
   return {
     id,
     ...raw,
-    name: displayName,
-    description: displayDescription,
-    colors: cleanColors,
-    variants: cleanVariants,
     category: normalizedCategory,
   };
 }
@@ -130,7 +103,7 @@ function MainApp() {
       return parsed
         .filter((i): i is CartItem => Boolean(i.product && i.quantity))
         .map((i) => ({
-          product: normalizeProductToEnglish(i.product!.id, i.product!),
+          product: normalizeProductRecord(i.product!.id, i.product!),
           quantity: i.quantity!,
           variant: i.variant || 'Default',
           size: i.size || i.product!.sizes?.[0] || 'Standard',
@@ -218,7 +191,7 @@ function MainApp() {
     const applyProductList = (allProducts: Product[]) => {
       if (!active) return;
       const normalizedAll = allProducts.map((item) =>
-        normalizeProductToEnglish(item.id, item)
+        normalizeProductRecord(item.id, item)
       );
       const activeOnly = normalizedAll.filter((p) => p.active);
       setAdminProducts(normalizedAll);
@@ -645,6 +618,91 @@ function MainApp() {
 
   const brandName = storeSettings?.storeName || 'DreamMart';
 
+  const floatingWhatsAppUrl = useMemo(() => {
+    const intlNumber =
+      toWhatsAppInternationalNumber(storeSettings?.storeContactNumber || '') ||
+      toWhatsAppInternationalNumber(storeSettings?.whatsappNumber || '') ||
+      toWhatsAppInternationalNumber(DEFAULT_WHATSAPP_NUMBER) ||
+      '8801336729379';
+    const prefilledMessage = `Hello ${brandName}! I would like to ask about a product and placing an order.`;
+    return `https://wa.me/${intlNumber}?text=${encodeURIComponent(prefilledMessage)}`;
+  }, [storeSettings, brandName]);
+
+  // Dynamically sync page title, meta description, OpenGraph, Twitter Card, canonical URL, and JSON-LD
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const defaultTitle = `${brandName} — Curated WhatsApp-First Lifestyle Store`;
+    const defaultDesc =
+      'Shop 13 curated fashion, winter, home, electronics, and gift categories with instant WhatsApp ordering and nationwide cash-on-delivery across Bangladesh.';
+    const metaTitle = storeSettings?.seoTitle?.trim() || defaultTitle;
+    const metaDesc = storeSettings?.seoDescription?.trim() || defaultDesc;
+    const effectiveLogo = storeSettings?.storeLogoUrl?.trim() || DEFAULT_STORE_LOGO_URL;
+    const ogImage = storeSettings?.ogImageUrl?.trim() || effectiveLogo;
+    const canonicalUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}`
+        : '';
+
+    document.title = metaTitle;
+
+    const upsertMeta = (attr: 'name' | 'property', key: string, content: string) => {
+      let el = document.head.querySelector<HTMLMetaElement>(
+        `meta[${attr}="${key}"]`
+      );
+      if (!content) {
+        if (el) el.remove();
+        return;
+      }
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attr, key);
+        document.head.appendChild(el);
+      }
+      el.setAttribute('content', content);
+    };
+
+    upsertMeta('name', 'description', metaDesc);
+    upsertMeta('property', 'og:type', 'website');
+    upsertMeta('property', 'og:site_name', brandName);
+    upsertMeta('property', 'og:title', metaTitle);
+    upsertMeta('property', 'og:description', metaDesc);
+    upsertMeta('property', 'og:url', canonicalUrl);
+    upsertMeta('property', 'og:image', ogImage);
+    upsertMeta('name', 'twitter:card', 'summary_large_image');
+    upsertMeta('name', 'twitter:title', metaTitle);
+    upsertMeta('name', 'twitter:description', metaDesc);
+    upsertMeta('name', 'twitter:image', ogImage);
+
+    if (canonicalUrl) {
+      let link = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+      if (!link) {
+        link = document.createElement('link');
+        link.setAttribute('rel', 'canonical');
+        document.head.appendChild(link);
+      }
+      link.setAttribute('href', canonicalUrl);
+    }
+
+    let ldScript = document.head.querySelector<HTMLScriptElement>(
+      'script#dreammart-jsonld'
+    );
+    if (!ldScript) {
+      ldScript = document.createElement('script');
+      ldScript.id = 'dreammart-jsonld';
+      ldScript.type = 'application/ld+json';
+      document.head.appendChild(ldScript);
+    }
+    const ldPayload: Record<string, unknown> = {
+      '@context': 'https://schema.org',
+      '@type': 'Store',
+      name: brandName,
+      description: metaDesc,
+      ...(canonicalUrl ? { url: canonicalUrl } : {}),
+      ...(ogImage ? { image: ogImage } : {}),
+    };
+    ldScript.textContent = JSON.stringify(ldPayload);
+  }, [brandName, storeSettings]);
+
   // Dedicated /admin portal routing
   if (onAdminRoute) {
     if (!adminToken) {
@@ -684,8 +742,9 @@ function MainApp() {
         cartCount={cartCount}
         wishlistCount={wishlistIds.size}
         onOpenCart={() => setCartOpen(true)}
+        whatsappChatUrl={floatingWhatsAppUrl}
         storeName={brandName}
-        storeLogoUrl={storeSettings?.storeLogoUrl}
+        storeLogoUrl={storeSettings?.storeLogoUrl?.trim() || DEFAULT_STORE_LOGO_URL}
         insideDhakaCharge={storeSettings?.insideDhakaCharge}
         subDhakaCharge={storeSettings?.subDhakaCharge}
         outsideDhakaCharge={storeSettings?.outsideDhakaCharge}
@@ -775,14 +834,33 @@ function MainApp() {
         transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
         className="bg-black text-zinc-100 border-t border-zinc-800 mt-auto"
       >
-        <div className="max-w-[1400px] mx-auto px-3.5 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-8 sm:space-y-10">
+        <div className="max-w-[1400px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-10 pb-16 sm:pt-14 sm:pb-16 space-y-8 sm:space-y-10">
           {/* Tier 1: Sequential 4-Column Storefront Directory */}
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-12 gap-7 sm:gap-8">
             {/* Column 1: Brand & Mission */}
             <div className="md:col-span-4 space-y-3 min-w-0">
-              <span className="font-display text-2xl font-bold text-[#F89F8D] block tracking-wide">
-                {brandName}
-              </span>
+              <div className="inline-flex items-center gap-3">
+                <motion.div
+                  whileHover={{ scale: 1.07, rotate: 4 }}
+                  transition={{ type: 'spring', stiffness: 360, damping: 20 }}
+                  className="w-11 h-11 rounded-full overflow-hidden border border-white/20 shadow-md shrink-0 bg-[#E6F4F3] flex items-center justify-center"
+                >
+                  <img
+                    src={storeSettings?.storeLogoUrl?.trim() || DEFAULT_STORE_LOGO_URL}
+                    alt={brandName}
+                    referrerPolicy="no-referrer"
+                    className={
+                      (storeSettings?.storeLogoUrl?.trim() || DEFAULT_STORE_LOGO_URL) ===
+                      DEFAULT_STORE_LOGO_URL
+                        ? 'w-full h-full object-cover scale-[1.36]'
+                        : 'w-full h-full object-cover'
+                    }
+                  />
+                </motion.div>
+                <span className="font-display text-2xl font-bold text-[#F89F8D] block tracking-wide">
+                  {brandName}
+                </span>
+              </div>
               <p className="text-xs text-zinc-400 leading-relaxed max-w-sm tracking-wide">
                 Curated apparel and everyday essentials across 13 specialized collections—powered exclusively by fast, transparent WhatsApp ordering and Cash on Delivery across Bangladesh.
               </p>
@@ -910,50 +988,56 @@ function MainApp() {
             </div>
           </div>
 
-          {/* Tier 3: Legal & Social Bar */}
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-zinc-500 pt-4 border-t border-zinc-800">
-            <p className="text-center sm:text-left">
-              &copy; {new Date().getFullYear()} {brandName}. All rights reserved · Cash on Delivery via WhatsApp.
-            </p>
-            <div className="flex flex-wrap items-center gap-5">
-              {isSafeExternalUrl(storeSettings?.facebookUrl) && (
-                <a
-                  href={storeSettings?.facebookUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-zinc-400 hover:text-[#F89F8D] transition-colors"
-                >
-                  Facebook
-                </a>
-              )}
-              {isSafeExternalUrl(storeSettings?.instagramUrl) && (
-                <a
-                  href={storeSettings?.instagramUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-zinc-400 hover:text-[#F89F8D] transition-colors"
-                >
-                  Instagram
-                </a>
-              )}
-              {isSafeExternalUrl(storeSettings?.youtubeUrl) && (
-                <a
-                  href={storeSettings?.youtubeUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-zinc-400 hover:text-[#F89F8D] transition-colors"
-                >
-                  YouTube
-                </a>
-              )}
+          {/* Tier 3: Legal, Admin Access & Social Bar */}
+          <div className="flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-zinc-400 pt-4 border-t border-zinc-800">
+            <div className="flex flex-col sm:flex-row items-center gap-3 sm:gap-4 text-center sm:text-left">
+              <p className="text-zinc-500">
+                &copy; {new Date().getFullYear()} {brandName}. All rights reserved · Cash on Delivery via WhatsApp.
+              </p>
               <button
                 type="button"
                 onClick={() => navigatePath('/admin')}
-                className="text-zinc-500 hover:text-[#F89F8D] transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center px-3 py-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 text-zinc-200 hover:border-[#F89F8D] hover:text-[#F89F8D] font-medium transition-colors cursor-pointer shrink-0"
               >
                 Admin
               </button>
             </div>
+            {(isSafeExternalUrl(storeSettings?.facebookUrl) ||
+              isSafeExternalUrl(storeSettings?.instagramUrl) ||
+              isSafeExternalUrl(storeSettings?.youtubeUrl)) && (
+              <div className="flex flex-wrap items-center justify-center md:justify-end gap-5 md:pr-40">
+                {isSafeExternalUrl(storeSettings?.facebookUrl) && (
+                  <a
+                    href={storeSettings?.facebookUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-zinc-400 hover:text-[#F89F8D] transition-colors"
+                  >
+                    Facebook
+                  </a>
+                )}
+                {isSafeExternalUrl(storeSettings?.instagramUrl) && (
+                  <a
+                    href={storeSettings?.instagramUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-zinc-400 hover:text-[#F89F8D] transition-colors"
+                  >
+                    Instagram
+                  </a>
+                )}
+                {isSafeExternalUrl(storeSettings?.youtubeUrl) && (
+                  <a
+                    href={storeSettings?.youtubeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-zinc-400 hover:text-[#F89F8D] transition-colors"
+                  >
+                    YouTube
+                  </a>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </motion.footer>

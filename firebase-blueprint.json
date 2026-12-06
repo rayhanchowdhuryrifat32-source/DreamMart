@@ -31,7 +31,7 @@
         "price": { "type": "number" },
         "discountPrice": { "type": "number" },
         "stock": { "type": "integer" },
-        "description": { "type": "string", "minLength": 5, "maxLength": 1000 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 5000 },
         "imageUrl": { "type": "string", "maxLength": 150000 },
         "images": { "type": "array" },
         "svgKey": { "type": "string", "maxLength": 40 },
@@ -65,6 +65,9 @@
         "returnPolicyRule2": { "type": "string", "minLength": 5, "maxLength": 600 },
         "returnPolicyRule3": { "type": "string", "minLength": 5, "maxLength": 600 },
         "orderContactInfo": { "type": "string", "maxLength": 300 },
+        "seoTitle": { "type": "string", "maxLength": 120 },
+        "seoDescription": { "type": "string", "maxLength": 320 },
+        "ogImageUrl": { "type": "string", "maxLength": 150000 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [

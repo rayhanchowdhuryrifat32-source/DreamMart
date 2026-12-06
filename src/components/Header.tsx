@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Menu, Search, ShoppingBag, X } from 'lucide-react';
+import { Menu, MessageCircle, Search, ShoppingBag, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { DEFAULT_STORE_LOGO_URL } from '../types/ecommerce';
 import { AnnouncementBar } from './AnnouncementBar';
 
 export type AppView = 'storefront' | 'wishlist' | 'tracking';
@@ -13,6 +14,7 @@ interface HeaderProps {
   cartCount: number;
   wishlistCount: number;
   onOpenCart: () => void;
+  whatsappChatUrl?: string;
   storeName?: string;
   storeLogoUrl?: string;
   insideDhakaCharge?: number;
@@ -28,6 +30,7 @@ export const Header: React.FC<HeaderProps> = ({
   cartCount,
   wishlistCount,
   onOpenCart,
+  whatsappChatUrl,
   storeName = 'DreamMart',
   storeLogoUrl,
   insideDhakaCharge,
@@ -59,8 +62,14 @@ export const Header: React.FC<HeaderProps> = ({
     setMobileMenuOpen(false);
   };
 
+  const activeLogo = storeLogoUrl?.trim() || DEFAULT_STORE_LOGO_URL;
+  const isDefaultLogoAsset = activeLogo === DEFAULT_STORE_LOGO_URL;
+
   return (
-    <header
+    <motion.header
+      initial={{ opacity: 0, y: -8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
       className={`sticky top-0 z-30 bg-white/[0.98] [transform:translateZ(0)] border-b transition-shadow duration-200 ${
         scrolled ? 'border-zinc-200 shadow-md' : 'border-zinc-200/90 shadow-2xs'
       }`}
@@ -75,22 +84,32 @@ export const Header: React.FC<HeaderProps> = ({
       )}
 
       <div className="max-w-[1400px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-5 lg:gap-8 min-w-0">
-        {/* Zone 1: Brand Wordmark */}
-        <button
+        {/* Zone 1: Brand Emblem & Wordmark */}
+        <motion.button
           type="button"
+          whileHover={{ scale: 1.02 }}
+          whileTap={{ scale: 0.97 }}
           onClick={() => handleNav('storefront')}
-          className="inline-flex items-center gap-2 font-display text-lg sm:text-2xl font-bold tracking-tight text-[#0F5C58] min-w-0 shrink cursor-pointer focus-visible:outline-2 focus-visible:outline-[#D94A32] rounded"
+          className="group inline-flex items-center gap-2 sm:gap-2.5 font-display text-lg sm:text-2xl font-bold tracking-tight text-[#0F5C58] min-w-0 shrink cursor-pointer focus-visible:outline-2 focus-visible:outline-[#D94A32] rounded"
         >
-          {storeLogoUrl && (
+          <motion.span
+            whileHover={{ rotate: [0, -6, 6, 0] }}
+            transition={{ duration: 0.45 }}
+            className="w-8 h-8 sm:w-10 sm:h-10 rounded-full overflow-hidden border border-[#0F5C58]/20 shadow-2xs shrink-0 bg-[#E6F4F3] flex items-center justify-center"
+          >
             <img
-              src={storeLogoUrl}
+              src={activeLogo}
               alt={storeName}
               referrerPolicy="no-referrer"
-              className="w-6 h-6 sm:w-7 sm:h-7 rounded-md object-cover border border-zinc-200 shrink-0"
+              className={
+                isDefaultLogoAsset
+                  ? 'w-full h-full object-cover scale-[1.36] transition-transform duration-300 group-hover:scale-[1.42]'
+                  : 'w-full h-full object-cover transition-transform duration-300 group-hover:scale-105'
+              }
             />
-          )}
-          <span className="truncate max-w-[140px] sm:max-w-none">{storeName}</span>
-        </button>
+          </motion.span>
+          <span className="truncate max-w-[130px] sm:max-w-none">{storeName}</span>
+        </motion.button>
 
         {/* Zone 2: Clean Single-Line Navigation Links (adapts cleanly for Desktop & Mobile Desktop Mode) */}
         <nav
@@ -123,9 +142,24 @@ export const Header: React.FC<HeaderProps> = ({
           })}
         </nav>
 
-        {/* Zone 3: Real-Time Search + Coral Primary Bag Action */}
+        {/* Zone 3: Permanent Chat with Us + Real-Time Search + Coral Primary Bag Action */}
         <div className="flex items-center gap-1.5 sm:gap-2.5 flex-1 md:flex-initial justify-end min-w-0">
-          <div className="relative hidden sm:block w-48 md:w-52 lg:w-68 xl:w-80 shrink min-w-0">
+          {whatsappChatUrl && (
+            <motion.a
+              href={whatsappChatUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              whileHover={{ y: -1, scale: 1.02 }}
+              whileTap={{ scale: 0.96 }}
+              aria-label={`Chat with ${storeName} on WhatsApp`}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0F5C58] hover:bg-[#0B4643] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 shadow-2xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F5C58]"
+            >
+              <MessageCircle className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              <span>Chat with Us</span>
+            </motion.a>
+          )}
+
+          <div className="relative hidden sm:block w-44 md:w-44 lg:w-60 xl:w-72 shrink min-w-0">
             <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
@@ -249,12 +283,15 @@ export const Header: React.FC<HeaderProps> = ({
             aria-label="Mobile Navigation"
             className="md:hidden border-t border-zinc-200 bg-white px-3 py-2.5 flex flex-col gap-1"
           >
-            {navItems.map((item) => {
+            {navItems.map((item, idx) => {
               const active = activeView === item.id;
               return (
-                <button
+                <motion.button
                   key={item.id}
                   type="button"
+                  initial={{ opacity: 0, x: -6 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{ duration: 0.16, delay: idx * 0.03 }}
                   onClick={() => handleNav(item.id)}
                   className={`w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                     active
@@ -263,12 +300,28 @@ export const Header: React.FC<HeaderProps> = ({
                   }`}
                 >
                   {item.label}
-                </button>
+                </motion.button>
               );
             })}
+            {whatsappChatUrl && (
+              <motion.a
+                href={whatsappChatUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                initial={{ opacity: 0, x: -6 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.16, delay: navItems.length * 0.03 }}
+                whileTap={{ scale: 0.98 }}
+                onClick={() => setMobileMenuOpen(false)}
+                className="w-full inline-flex items-center gap-2 px-3 py-2.5 rounded-lg text-sm font-semibold text-[#0F5C58] bg-teal-50/70 hover:bg-teal-50 border border-teal-200/70 transition-colors mt-1"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>Chat with Us</span>
+              </motion.a>
+            )}
           </motion.nav>
         )}
       </AnimatePresence>
-    </header>
+    </motion.header>
   );
 };

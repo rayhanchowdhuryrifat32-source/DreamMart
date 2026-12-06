@@ -367,7 +367,11 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction): void
 }
 
 function isSafeImagePathOrUrl(val: string): boolean {
-  if (val.startsWith('/uploads/') || val.startsWith('/src/assets/')) {
+  if (
+    val.startsWith('/uploads/') ||
+    val.startsWith('/src/assets/') ||
+    val.startsWith('/assets/')
+  ) {
     return !val.includes('..');
   }
   try {
@@ -926,17 +930,20 @@ async function startServer(): Promise<void> {
 
     const storeLogoUrl =
       typeof body.storeLogoUrl === 'string' ? body.storeLogoUrl.trim() : '';
+    const ogImageUrl =
+      typeof body.ogImageUrl === 'string' ? body.ogImageUrl.trim() : '';
     const facebookUrl = typeof body.facebookUrl === 'string' ? body.facebookUrl.trim() : '';
     const instagramUrl = typeof body.instagramUrl === 'string' ? body.instagramUrl.trim() : '';
     const youtubeUrl = typeof body.youtubeUrl === 'string' ? body.youtubeUrl.trim() : '';
 
     if (
       (storeLogoUrl && !isSafeImagePathOrUrl(storeLogoUrl)) ||
+      (ogImageUrl && !isSafeImagePathOrUrl(ogImageUrl)) ||
       !isSafeExternalLink(facebookUrl) ||
       !isSafeExternalLink(instagramUrl) ||
       !isSafeExternalLink(youtubeUrl)
     ) {
-      res.status(400).json({ error: 'Invalid logo or social link URL.' });
+      res.status(400).json({ error: 'Invalid logo, OpenGraph image, or social link URL.' });
       return;
     }
 
@@ -972,6 +979,19 @@ async function startServer(): Promise<void> {
         typeof body.orderContactInfo === 'string'
           ? body.orderContactInfo.trim().slice(0, BLUEPRINT_LIMITS.CONTACT_INFO_MAX)
           : '',
+      ...(typeof body.seoTitle === 'string' && body.seoTitle.trim()
+        ? { seoTitle: body.seoTitle.trim().slice(0, BLUEPRINT_LIMITS.SEO_TITLE_MAX) }
+        : {}),
+      ...(typeof body.seoDescription === 'string' && body.seoDescription.trim()
+        ? {
+            seoDescription: body.seoDescription
+              .trim()
+              .slice(0, BLUEPRINT_LIMITS.SEO_DESCRIPTION_MAX),
+          }
+        : {}),
+      ...(ogImageUrl
+        ? { ogImageUrl: ogImageUrl.slice(0, BLUEPRINT_LIMITS.IMAGE_URL_MAX) }
+        : {}),
       updatedAt: new Date().toISOString(),
     };
 

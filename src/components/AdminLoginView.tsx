@@ -11,7 +11,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { ADMIN_EMAIL } from '../types/ecommerce';
+import { ADMIN_EMAIL, DEFAULT_STORE_LOGO_URL } from '../types/ecommerce';
 
 interface AdminLoginViewProps {
   onPasswordLogin: (password: string) => Promise<void>;
@@ -167,14 +167,32 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
           <div className="h-1 w-full bg-gradient-to-r from-[#0F5C58] via-[#D94A32] to-[#F89F8D]" />
 
           <div className="p-6 sm:p-8 space-y-6">
-            <div className="space-y-2 border-b border-zinc-100 pb-5">
-              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0F5C58]">
-                <Lock className="w-4 h-4" />
-                <span>Password-Protected Portal</span>
+            <div className="space-y-3 border-b border-zinc-100 pb-5">
+              <div className="flex items-center gap-3.5">
+                <motion.div
+                  initial={{ scale: 0.85, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: 'spring', stiffness: 320, damping: 22 }}
+                  whileHover={{ rotate: [0, -5, 5, 0], scale: 1.05 }}
+                  className="w-12 h-12 rounded-full overflow-hidden border border-[#0F5C58]/20 shadow-xs shrink-0 bg-[#E6F4F3] flex items-center justify-center"
+                >
+                  <img
+                    src={DEFAULT_STORE_LOGO_URL}
+                    alt="DreamMart"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover scale-[1.36]"
+                  />
+                </motion.div>
+                <div className="space-y-0.5">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F5C58]">
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Password-Protected Portal</span>
+                  </div>
+                  <h1 className="font-display text-2xl sm:text-3xl font-bold text-zinc-900">
+                    DreamMart Admin Login
+                  </h1>
+                </div>
               </div>
-              <h1 className="font-display text-2xl sm:text-3xl font-bold text-zinc-900">
-                DreamMart Admin Login
-              </h1>
               <p className="text-sm text-zinc-600 leading-relaxed">
                 Enter your administrator password or sign in with your verified store owner Google account to manage products and settings.
               </p>
