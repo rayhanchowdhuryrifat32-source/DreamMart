@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bell, ShieldCheck, X } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
-import { INITIAL_CATALOG } from './data/seedCatalog';
 import {
   CartItem,
   CATEGORY_LABELS,
@@ -29,6 +28,8 @@ import { AdminLoginView } from './components/AdminLoginView';
 import { AdminPanelView } from './components/AdminPanelView';
 import {
   connectCloudAdminWithGoogle,
+  fetchCloudCatalogSnapshot,
+  invalidateCloudCatalogCache,
   parseFirestoreErrorMessage,
   saveCloudAdminPasswordCredential,
   subscribeToCloudCatalog,
@@ -72,7 +73,7 @@ function MainApp() {
   const [activeView, setActiveView] = useState<AppView>('storefront');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<ProductCategory | 'all'>('all');
-  const [products, setProducts] = useState<Product[]>(INITIAL_CATALOG);
+  const [products, setProducts] = useState<Product[]>([]);
   const [productsLoading, setProductsLoading] = useState(true);
   const [storeSettings, setStoreSettings] = useState<StoreSettings | null>(null);
   const [ratingsMap, setRatingsMap] = useState<
@@ -183,10 +184,9 @@ function MainApp() {
     }
   }, [localDrafts]);
 
-  // Subscribe to permanent Firebase Firestore catalog & settings in real time
+  // Load live catalog & store settings dynamically from Firebase Firestore
   useEffect(() => {
     let active = true;
-    let cloudAuthoritative = false;
 
     const applyProductList = (allProducts: Product[]) => {
       if (!active) return;
@@ -216,47 +216,13 @@ function MainApp() {
 
     const unsubFirestore = subscribeToCloudCatalog((snapshot) => {
       if (!active) return;
-      if (snapshot.hasCloudData) {
-        cloudAuthoritative = true;
-        setCloudHasData(true);
-        applyProductList(snapshot.products);
-        if (snapshot.settings) {
-          setStoreSettings(snapshot.settings);
-        }
-        setProductsLoading(false);
-      } else {
-        setCloudHasData(false);
-        setProductsLoading(false);
+      setCloudHasData(snapshot.hasCloudData);
+      applyProductList(snapshot.products);
+      if (snapshot.settings) {
+        setStoreSettings(snapshot.settings);
       }
+      setProductsLoading(false);
     });
-
-    // Load initial ratings summary and fallback catalog only when cloud is empty
-    const loadFallbackMetadata = async () => {
-      try {
-        const res = await fetch('/api/catalog');
-        if (!res.ok || !active) return;
-        const data = (await res.json()) as {
-          products?: Product[];
-          settings?: StoreSettings | null;
-          ratingsMap?: Record<string, { avg: number; count: number }>;
-        };
-        if (data.ratingsMap && typeof data.ratingsMap === 'object') {
-          setRatingsMap(data.ratingsMap);
-        }
-        if (!cloudAuthoritative && Array.isArray(data.products)) {
-          applyProductList(data.products);
-        }
-        if (!cloudAuthoritative && data.settings) {
-          setStoreSettings(data.settings);
-        }
-      } catch {
-        // ignore fallback fetch errors
-      } finally {
-        if (active) setProductsLoading(false);
-      }
-    };
-
-    void loadFallbackMetadata();
 
     return () => {
       active = false;
@@ -317,7 +283,17 @@ function MainApp() {
   }, []);
 
   const refreshAdminCatalog = useCallback(async () => {
-    // Firestore onSnapshot keeps adminProducts and storefront catalog synced automatically.
+    invalidateCloudCatalogCache();
+    const snapshot = await fetchCloudCatalogSnapshot({ bypassCache: true });
+    setCloudHasData(snapshot.hasCloudData);
+    const normalizedAll = snapshot.products.map((item) =>
+      normalizeProductRecord(item.id, item)
+    );
+    setAdminProducts(normalizedAll);
+    setProducts(normalizedAll.filter((p) => p.active));
+    if (snapshot.settings) {
+      setStoreSettings(snapshot.settings);
+    }
   }, []);
 
   const cleanPasswordInput = (raw: string) =>
@@ -720,7 +696,7 @@ function MainApp() {
     return (
       <AdminPanelView
         adminToken={adminToken}
-        products={adminProducts.length > 0 || cloudHasData ? adminProducts : products}
+        products={adminProducts}
         storeSettings={storeSettings}
         cloudHasData={cloudHasData}
         onCatalogMutated={refreshAdminCatalog}

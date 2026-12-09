@@ -82,8 +82,13 @@ async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    if (error instanceof Error) {
+      const msg = error.message.toLowerCase();
+      if (msg.includes('the client is offline')) {
+        console.error('Please check your Firebase configuration.');
+      } else if (msg.includes('quota') || msg.includes('resource-exhausted')) {
+        console.warn('Firestore free daily quota reached; using cached/fallback catalog.');
+      }
     }
   }
 }

@@ -6,14 +6,13 @@ import {
   doc,
   getDoc,
   getDocs,
-  onSnapshot,
+  limit,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
   Timestamp,
   updateDoc,
-  writeBatch,
 } from 'firebase/firestore';
 import {
   auth,
@@ -23,7 +22,6 @@ import {
   OperationType,
   uploadImageToStorage,
 } from '../firebase';
-import { INITIAL_CATALOG } from '../data/seedCatalog';
 import {
   ADMIN_EMAIL,
   BLUEPRINT_LIMITS,
@@ -68,10 +66,33 @@ export function isSafeSocialUrl(val: string): boolean {
   }
 }
 
+export function isQuotaExceededError(err: unknown): boolean {
+  if (!err) return false;
+  const code =
+    typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code.toLowerCase()
+      : '';
+  const msg =
+    err instanceof Error
+      ? err.message.toLowerCase()
+      : typeof err === 'string'
+      ? err.toLowerCase()
+      : '';
+  return (
+    code.includes('resource-exhausted') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('resource-exhausted')
+  );
+}
+
 export function parseFirestoreErrorMessage(
   err: unknown,
   fallback = 'Cloud operation failed. Please try again.'
 ): string {
+  if (isQuotaExceededError(err)) {
+    return 'Firestore daily free quota exceeded. Quota resets tomorrow (midnight Pacific).';
+  }
   if (!(err instanceof Error)) return fallback;
   try {
     const parsed = JSON.parse(err.message) as { error?: string };
@@ -79,8 +100,8 @@ export function parseFirestoreErrorMessage(
       if (parsed.error.toLowerCase().includes('missing or insufficient permissions')) {
         return `Cloud permission check failed. Sign in with the store owner Google account (${ADMIN_EMAIL}) to save permanently.`;
       }
-      if (parsed.error.toLowerCase().includes('quota exceeded')) {
-        return 'Firestore daily free quota exceeded. Quota resets tomorrow.';
+      if (parsed.error.toLowerCase().includes('quota')) {
+        return 'Firestore daily free quota exceeded. Quota resets tomorrow (midnight Pacific).';
       }
       return parsed.error;
     }
@@ -241,64 +262,148 @@ export interface CloudCatalogSnapshot {
   products: Product[];
   settings: StoreSettings | null;
   hasCloudData: boolean;
+  quotaExceeded?: boolean;
+}
+
+const CLOUD_CATALOG_CACHE_KEY = 'dreammart_cloud_catalog_cache_v1';
+const CLOUD_CATALOG_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+interface CachedCloudCatalogPayload {
+  savedAt: number;
+  snapshot: CloudCatalogSnapshot;
+}
+
+function readCachedCloudCatalog(allowStale = false): CloudCatalogSnapshot | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(CLOUD_CATALOG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedCloudCatalogPayload;
+    if (!parsed || typeof parsed.savedAt !== 'number' || !parsed.snapshot) {
+      return null;
+    }
+    if (!allowStale && Date.now() - parsed.savedAt > CLOUD_CATALOG_CACHE_TTL_MS) {
+      return null;
+    }
+    return parsed.snapshot;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedCloudCatalog(snapshot: CloudCatalogSnapshot): void {
+  if (typeof window === 'undefined' || !snapshot.hasCloudData) return;
+  try {
+    const payload: CachedCloudCatalogPayload = {
+      savedAt: Date.now(),
+      snapshot: {
+        products: snapshot.products,
+        settings: snapshot.settings,
+        hasCloudData: snapshot.hasCloudData,
+      },
+    };
+    window.localStorage.setItem(CLOUD_CATALOG_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function invalidateCloudCatalogCache(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(CLOUD_CATALOG_CACHE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export async function fetchCloudCatalogSnapshot(options?: {
+  bypassCache?: boolean;
+}): Promise<CloudCatalogSnapshot> {
+  if (!options?.bypassCache) {
+    const fresh = readCachedCloudCatalog(false);
+    if (fresh) {
+      return fresh;
+    }
+  }
+
+  let latestProducts: Product[] = [];
+  let hasAnyCloudProducts = false;
+  let latestSettings: StoreSettings | null = null;
+  let hasCloudSettings = false;
+
+  try {
+    const productsQuery = query(collection(db, 'products'), limit(120));
+    const [productsSnap, settingsSnap] = await Promise.all([
+      getDocs(productsQuery),
+      getDoc(doc(db, 'settings', 'store')),
+    ]);
+
+    hasAnyCloudProducts = productsSnap.size > 0;
+    const mapped = productsSnap.docs.map((d) => ({
+      product: mapProductDoc(d.id, d.data() as Record<string, unknown>),
+      sortTs: toMillis(d.data()?.createdAt),
+    }));
+    mapped.sort((a, b) => b.sortTs - a.sortTs);
+    latestProducts = mapped.map((m) => m.product);
+
+    hasCloudSettings = settingsSnap.exists();
+    latestSettings = settingsSnap.exists()
+      ? mapSettingsDoc(settingsSnap.data() as Record<string, unknown>)
+      : null;
+
+    const snapshot: CloudCatalogSnapshot = {
+      products: latestProducts,
+      settings: latestSettings,
+      hasCloudData: hasAnyCloudProducts || hasCloudSettings,
+    };
+    writeCachedCloudCatalog(snapshot);
+    return snapshot;
+  } catch (error) {
+    if (isQuotaExceededError(error)) {
+      console.warn('Firestore daily read quota exceeded. Using cached or local catalog.');
+      const stale = readCachedCloudCatalog(true);
+      if (stale) {
+        return { ...stale, quotaExceeded: true };
+      }
+      return {
+        products: [],
+        settings: null,
+        hasCloudData: false,
+        quotaExceeded: true,
+      };
+    }
+
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    if (msg.includes('missing or insufficient permissions')) {
+      handleFirestoreError(error, OperationType.LIST, 'products');
+    }
+
+    const stale = readCachedCloudCatalog(true);
+    if (stale) {
+      return stale;
+    }
+    return {
+      products: [],
+      settings: null,
+      hasCloudData: false,
+    };
+  }
 }
 
 export function subscribeToCloudCatalog(
   onUpdate: (snapshot: CloudCatalogSnapshot) => void
 ): () => void {
-  let latestProducts: Product[] = [];
-  let productsSnapReady = false;
-  let hasAnyCloudProducts = false;
+  let cancelled = false;
 
-  let latestSettings: StoreSettings | null = null;
-  let settingsSnapReady = false;
-  let hasCloudSettings = false;
-
-  const emitIfReady = () => {
-    if (!productsSnapReady && !settingsSnapReady) return;
-    onUpdate({
-      products: latestProducts,
-      settings: latestSettings,
-      hasCloudData: hasAnyCloudProducts || hasCloudSettings,
-    });
-  };
-
-  const unsubProducts = onSnapshot(
-    collection(db, 'products'),
-    (snap) => {
-      productsSnapReady = true;
-      hasAnyCloudProducts = snap.size > 0;
-      const mapped = snap.docs.map((d) => ({
-        product: mapProductDoc(d.id, d.data() as Record<string, unknown>),
-        sortTs: toMillis(d.data()?.createdAt),
-      }));
-      mapped.sort((a, b) => b.sortTs - a.sortTs);
-      latestProducts = mapped.map((m) => m.product);
-      emitIfReady();
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'products');
+  void fetchCloudCatalogSnapshot().then((snapshot) => {
+    if (!cancelled) {
+      onUpdate(snapshot);
     }
-  );
-
-  const unsubSettings = onSnapshot(
-    doc(db, 'settings', 'store'),
-    (snap) => {
-      settingsSnapReady = true;
-      hasCloudSettings = snap.exists();
-      latestSettings = snap.exists()
-        ? mapSettingsDoc(snap.data() as Record<string, unknown>)
-        : null;
-      emitIfReady();
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, 'settings/store');
-    }
-  );
+  });
 
   return () => {
-    unsubProducts();
-    unsubSettings();
+    cancelled = true;
   };
 }
 
@@ -444,6 +549,7 @@ export async function createCloudProduct(
   const path = `products/${productId}`;
   try {
     await setDoc(doc(db, 'products', productId), payload);
+    invalidateCloudCatalogCache();
     return productId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -467,6 +573,7 @@ export async function updateCloudProduct(
     if (!snap.exists()) {
       const createPayload = buildSanitizedCreateDoc(input);
       await setDoc(ref, createPayload);
+      invalidateCloudCatalogCache();
       return;
     }
 
@@ -494,6 +601,7 @@ export async function updateCloudProduct(
     };
 
     await updateDoc(ref, updatePayload);
+    invalidateCloudCatalogCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -507,70 +615,10 @@ export async function deleteCloudProduct(productId: string): Promise<void> {
   const path = `products/${productId}`;
   try {
     await deleteDoc(doc(db, 'products', productId));
+    invalidateCloudCatalogCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
-}
-
-export async function seedCloudCatalog(extraProducts: Product[] = []): Promise<number> {
-  await connectCloudAdminWithGoogle();
-
-  const mergedById = new Map<string, Product>();
-  for (const item of INITIAL_CATALOG) {
-    mergedById.set(item.id, item);
-  }
-  for (const extra of extraProducts) {
-    if (extra.id && BLUEPRINT_LIMITS.ID_PATTERN.test(extra.id) && !mergedById.has(extra.id)) {
-      mergedById.set(extra.id, extra);
-    }
-  }
-
-  const allItems = Array.from(mergedById.values());
-  const existingSnap = await getDocs(collection(db, 'products')).catch((error) =>
-    handleFirestoreError(error, OperationType.LIST, 'products')
-  );
-  const existingIds = new Set(existingSnap.docs.map((d) => d.id));
-
-  // Commit in batches of 400 (supports unlimited products cleanly)
-  const CHUNK_SIZE = 400;
-  for (let i = 0; i < allItems.length; i += CHUNK_SIZE) {
-    const slice = allItems.slice(i, i + CHUNK_SIZE);
-    const batch = writeBatch(db);
-    for (const item of slice) {
-      const ref = doc(db, 'products', item.id);
-      const createData = buildSanitizedCreateDoc(item);
-      if (existingIds.has(item.id)) {
-        const { createdAt: _ignore, ...rest } = createData;
-        batch.update(ref, { ...rest, updatedAt: serverTimestamp() });
-      } else {
-        batch.set(ref, createData);
-      }
-    }
-    try {
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'products');
-    }
-  }
-
-  const settingsRef = doc(db, 'settings', 'store');
-  const settingsSnap = await getDoc(settingsRef).catch(() => null);
-  if (!settingsSnap || !settingsSnap.exists()) {
-    await saveCloudStoreSettings({
-      storeName: 'DreamMart',
-      storeAddress: 'Dhaka, Bangladesh',
-      whatsappNumber: DEFAULT_WHATSAPP_NUMBER,
-      insideDhakaCharge: DEFAULT_DELIVERY_CHARGES.inside_dhaka,
-      subDhakaCharge: DEFAULT_DELIVERY_CHARGES.sub_dhaka,
-      outsideDhakaCharge: DEFAULT_DELIVERY_CHARGES.outside_dhaka,
-      returnPolicyRule1: DEFAULT_RETURN_POLICY_RULES.rule1,
-      returnPolicyRule2: DEFAULT_RETURN_POLICY_RULES.rule2,
-      returnPolicyRule3: DEFAULT_RETURN_POLICY_RULES.rule3,
-      orderContactInfo: 'Daily 10:00 AM – 10:00 PM',
-    });
-  }
-
-  return allItems.length;
 }
 
 export async function saveCloudStoreSettings(settings: Omit<StoreSettings, 'updatedAt'>): Promise<void> {
@@ -632,6 +680,7 @@ export async function saveCloudStoreSettings(settings: Omit<StoreSettings, 'upda
 
   try {
     await setDoc(doc(db, 'settings', 'store'), cleanSettings);
+    invalidateCloudCatalogCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'settings/store');
   }
@@ -870,7 +919,11 @@ export async function fetchCloudProductReviews(productId: string): Promise<Revie
   if (!BLUEPRINT_LIMITS.ID_PATTERN.test(productId)) return [];
   const path = `products/${productId}/reviews`;
   try {
-    const q = query(collection(db, 'products', productId, 'reviews'), orderBy('createdAt', 'desc'));
+    const q = query(
+      collection(db, 'products', productId, 'reviews'),
+      orderBy('createdAt', 'desc'),
+      limit(25)
+    );
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
       const data = d.data() as Record<string, unknown>;
@@ -886,6 +939,9 @@ export async function fetchCloudProductReviews(productId: string): Promise<Revie
       };
     });
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      return [];
+    }
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
@@ -1130,6 +1186,9 @@ export async function fetchCloudAdminCredentialMeta(): Promise<AdminCredentialMe
       updatedAt: toIsoTime(data.updatedAt),
     };
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      return null;
+    }
     handleFirestoreError(error, OperationType.GET, path);
   }
 }

@@ -93,8 +93,8 @@ export const Header: React.FC<HeaderProps> = ({
           className="group inline-flex items-center gap-2 sm:gap-2.5 font-display text-lg sm:text-2xl font-bold tracking-tight text-[#0F5C58] min-w-0 shrink cursor-pointer focus-visible:outline-2 focus-visible:outline-[#D94A32] rounded"
         >
           <motion.span
-            whileHover={{ rotate: [0, -6, 6, 0] }}
-            transition={{ duration: 0.45 }}
+            whileHover={{ rotate: 6, scale: 1.05 }}
+            transition={{ type: 'spring', stiffness: 360, damping: 22 }}
             className="w-8 h-8 sm:w-10 sm:h-10 rounded-full overflow-hidden border border-[#0F5C58]/20 shadow-2xs shrink-0 bg-[#E6F4F3] flex items-center justify-center"
           >
             <img

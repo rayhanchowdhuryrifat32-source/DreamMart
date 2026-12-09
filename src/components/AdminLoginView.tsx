@@ -173,7 +173,7 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
                   initial={{ scale: 0.85, opacity: 0 }}
                   animate={{ scale: 1, opacity: 1 }}
                   transition={{ type: 'spring', stiffness: 320, damping: 22 }}
-                  whileHover={{ rotate: [0, -5, 5, 0], scale: 1.05 }}
+                  whileHover={{ rotate: 5, scale: 1.06 }}
                   className="w-12 h-12 rounded-full overflow-hidden border border-[#0F5C58]/20 shadow-xs shrink-0 bg-[#E6F4F3] flex items-center justify-center"
                 >
                   <img

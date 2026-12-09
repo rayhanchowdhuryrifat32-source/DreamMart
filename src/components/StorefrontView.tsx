@@ -24,7 +24,7 @@ import {
   ProductCategory,
   StoreSettings,
 } from '../types/ecommerce';
-import { HERO_CLOTHING_SLIDES } from '../data/seedCatalog';
+import { HERO_CLOTHING_SLIDES } from '../data/heroSlides';
 import { formatPrice, resolveColorSwatch } from '../utils/formatters';
 import { ProductVisual } from './ProductVisual';
 
@@ -191,13 +191,13 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
           <motion.div
             aria-hidden="true"
             animate={{ y: [0, -14, 0], opacity: [0.32, 0.5, 0.32] }}
-            transition={{ duration: 8, repeat: Infinity, ease: 'easeInOut' }}
+            transition={{ duration: 8, repeat: Infinity, ease: 'easeInOut', type: 'tween' }}
             className="pointer-events-none absolute -top-20 -left-24 w-72 h-72 rounded-full bg-[#0F5C58]/10 blur-3xl"
           />
           <motion.div
             aria-hidden="true"
             animate={{ y: [0, 16, 0], opacity: [0.28, 0.48, 0.28] }}
-            transition={{ duration: 9.5, repeat: Infinity, ease: 'easeInOut', delay: 1 }}
+            transition={{ duration: 9.5, repeat: Infinity, ease: 'easeInOut', delay: 1, type: 'tween' }}
             className="pointer-events-none absolute -bottom-24 -right-20 w-80 h-80 rounded-full bg-[#F89F8D]/20 blur-3xl"
           />
 
@@ -628,22 +628,35 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
             animate={{ opacity: 1, scale: 1 }}
             className="bg-white border border-zinc-200 rounded-2xl py-14 px-6 text-center space-y-3"
           >
-            <p className="text-base font-semibold text-zinc-900">
-              No products matched your current search or filter
-            </p>
-            <p className="text-sm text-zinc-500">
-              Try selecting a different category or clearing your search query.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                onSearchChange('');
-                onSelectCategory('all');
-              }}
-              className="mt-2 px-4 py-2 bg-[#0F5C58] text-white text-xs font-semibold rounded-lg hover:bg-[#0B4643] transition-colors cursor-pointer"
-            >
-              Reset All Filters
-            </button>
+            {products.length === 0 ? (
+              <>
+                <p className="text-base font-semibold text-zinc-900">
+                  No products in the store yet
+                </p>
+                <p className="text-sm text-zinc-500">
+                  Products published in the Admin Control Panel will appear here dynamically from the live database.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-base font-semibold text-zinc-900">
+                  No products matched your current search or filter
+                </p>
+                <p className="text-sm text-zinc-500">
+                  Try selecting a different category or clearing your search query.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSearchChange('');
+                    onSelectCategory('all');
+                  }}
+                  className="mt-2 px-4 py-2 bg-[#0F5C58] text-white text-xs font-semibold rounded-lg hover:bg-[#0B4643] transition-colors cursor-pointer"
+                >
+                  Reset All Filters
+                </button>
+              </>
+            )}
           </motion.div>
         ) : (
           <>
@@ -721,7 +734,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                       type="button"
                       whileTap={{ scale: 0.85 }}
                       animate={{ scale: inWishlist ? [1, 1.2, 1] : 1 }}
-                      transition={{ duration: 0.22 }}
+                      transition={{ duration: 0.22, type: 'tween', ease: 'easeOut' }}
                       onClick={() => onToggleWishlist(product.id)}
                       aria-label={
                         inWishlist ? 'Remove from wishlist' : 'Save to wishlist'

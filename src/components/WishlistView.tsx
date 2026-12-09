@@ -66,7 +66,7 @@ export const WishlistView: React.FC<WishlistViewProps> = ({
         >
           <motion.div
             animate={{ scale: [1, 1.1, 1] }}
-            transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
+            transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut', type: 'tween' }}
             className="inline-block"
           >
             <Heart className="w-10 h-10 text-[#D94A32]/55 mx-auto stroke-[1.5]" />

@@ -5,7 +5,6 @@ import type { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { INITIAL_CATALOG } from './src/data/seedCatalog.ts';
 import {
   ADMIN_EMAIL,
   BLUEPRINT_LIMITS,
@@ -82,13 +81,8 @@ function readProductsFromDisk(): Product[] {
   } catch {
     // fallback to initial catalog below
   }
-  const seeded = INITIAL_CATALOG.map((p) => ({
-    ...p,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  }));
-  writeJsonAtomic(PRODUCTS_FILE, seeded);
-  return seeded;
+  writeJsonAtomic(PRODUCTS_FILE, []);
+  return [];
 }
 
 function readSettingsFromDisk(): StoreSettings {
@@ -836,17 +830,6 @@ async function startServer(): Promise<void> {
     }
     writeProductsToDisk(next);
     res.json({ deletedId: rawId, revision: catalogRevision });
-  });
-
-  app.post('/api/admin/products/seed', requireAdminAuth, (_req: Request, res: Response) => {
-    const nowIso = new Date().toISOString();
-    const seeded = INITIAL_CATALOG.map((p) => ({
-      ...p,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    }));
-    writeProductsToDisk(seeded);
-    res.json({ products: seeded, revision: catalogRevision });
   });
 
   app.post('/api/admin/upload', requireAdminAuth, (req: Request, res: Response) => {

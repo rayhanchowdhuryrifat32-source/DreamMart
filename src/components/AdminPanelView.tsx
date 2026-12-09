@@ -8,7 +8,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Cloud,
-  Database,
   Edit3,
   ExternalLink,
   Eye,
@@ -40,7 +39,6 @@ import {
   parseFirestoreErrorMessage,
   saveCloudAdminPasswordCredential,
   saveCloudStoreSettings,
-  seedCloudCatalog,
   updateCloudProduct,
   uploadPermanentProductImageWithMeta,
   verifyUserIsCloudAdmin,
@@ -99,7 +97,6 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<ProductCategory | 'all'>('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
-  const [seeding, setSeeding] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
 
@@ -236,12 +233,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     try {
       await connectCloudAdminWithGoogle();
       setCloudAuthorized(true);
-      if (!cloudHasData) {
-        await seedCloudCatalog(products);
-        setActionMsg('Cloud database connected and initial catalog synced permanently.');
-      } else {
-        setActionMsg('Cloud storage connected. Every change saves permanently to Firestore.');
-      }
+      setActionMsg('Cloud storage connected. Every change saves permanently to Firestore.');
       await onCatalogMutated();
     } catch (err) {
       setCloudAuthMsg(
@@ -292,20 +284,6 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     const start = (safePage - 1) * pageSize;
     return filteredProducts.slice(start, start + pageSize);
   }, [filteredProducts, safePage, pageSize]);
-
-  const handleSeedCatalog = async () => {
-    setSeeding(true);
-    setActionMsg(null);
-    try {
-      const count = await seedCloudCatalog(products);
-      await onCatalogMutated();
-      setActionMsg(`${count} catalog items synced permanently to Firestore cloud database.`);
-    } catch (err) {
-      setActionMsg(parseFirestoreErrorMessage(err, 'Failed to sync catalog to cloud.'));
-    } finally {
-      setSeeding(false);
-    }
-  };
 
   const openCreateModal = () => {
     setConfirmDeleteId(null);
@@ -632,10 +610,6 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         featured: pFeatured,
         active: pActive,
       };
-
-      if (!cloudHasData && !editingProduct) {
-        await seedCloudCatalog(products);
-      }
 
       if (editingProduct) {
         await updateCloudProduct(editingProduct.id, bodyPayload);
@@ -1038,8 +1012,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           <div className="flex items-center justify-between md:block space-y-0.5 gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <motion.div
-                whileHover={{ rotate: [0, -6, 6, 0], scale: 1.06 }}
-                transition={{ duration: 0.4 }}
+                whileHover={{ rotate: 6, scale: 1.06 }}
+                transition={{ type: 'spring', stiffness: 360, damping: 22 }}
                 className="w-9 h-9 rounded-full overflow-hidden border border-[#0F5C58]/20 shadow-2xs shrink-0 bg-[#E6F4F3] flex items-center justify-center"
               >
                 <img
@@ -1148,15 +1122,6 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             </button>
             <button
               type="button"
-              disabled={seeding}
-              onClick={handleSeedCatalog}
-              className="hidden md:inline-flex items-center gap-1.5 px-3.5 py-2 bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
-            >
-              <Database className="w-3.5 h-3.5" />
-              <span>{seeding ? 'Syncing...' : 'Reset Default Catalog'}</span>
-            </button>
-            <button
-              type="button"
               onClick={openCreateModal}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#D94A32] hover:bg-[#C03D27] text-white text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
             >
@@ -1200,20 +1165,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 <Cloud className="w-4 h-4 shrink-0" />
                 <span className="font-medium truncate">
                   Permanent Cloud Sync Active ({cloudUser?.email})
-                  {!cloudHasData ? ' · Ready to initialize catalog' : ''}
                 </span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                {!cloudHasData && (
-                  <button
-                    type="button"
-                    disabled={seeding}
-                    onClick={handleSeedCatalog}
-                    className="px-2.5 py-1 bg-[#0F5C58] text-white rounded-md text-[11px] font-semibold hover:bg-[#0B4643] cursor-pointer"
-                  >
-                    {seeding ? 'Syncing...' : 'Sync Default Catalog'}
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => void disconnectCloudAdmin()}
@@ -1653,7 +1607,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                         <tr>
                           <td colSpan={6} className="py-12 px-5 text-center space-y-3">
                             <p className="text-sm font-semibold text-zinc-800">
-                              No products matched your current filter
+                              {products.length === 0
+                                ? 'No products in your live database yet'
+                                : 'No products matched your current filter'}
                             </p>
                             <div className="flex items-center justify-center gap-2">
                               {(searchInv || categoryFilter !== 'all') && (
