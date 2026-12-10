@@ -86,7 +86,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
 }) => {
   const [sortBy, setSortBy] = useState<SortOption>('featured');
   const [mobileCols, setMobileCols] = useState<2 | 3>(2);
-  const [visibleLimit, setVisibleLimit] = useState(24);
+  const [visibleLimit, setVisibleLimit] = useState(30);
   const [heroSlideIdx, setHeroSlideIdx] = useState(0);
   const [spotlightIndex, setSpotlightIndex] = useState(0);
   const [spotlightPaused, setSpotlightPaused] = useState(false);
@@ -161,7 +161,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
   }, [products, deferredSearchQuery, selectedCategory, sortBy]);
 
   useEffect(() => {
-    setVisibleLimit(24);
+    setVisibleLimit(30);
   }, [deferredSearchQuery, selectedCategory, sortBy]);
 
   const visibleProducts = useMemo(
@@ -610,8 +610,15 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
               })}
             </div>
             <p className="text-[11px] sm:text-xs text-zinc-500 tabular-nums shrink-0 font-medium px-1">
-              {filteredProducts.length}{' '}
-              {filteredProducts.length === 1 ? 'Product' : 'Products'}
+              {quietHoursHidden
+                ? 'Storefront paused'
+                : loading
+                ? 'Loading products...'
+                : visibleProducts.length < filteredProducts.length
+                ? `Showing ${visibleProducts.length} of ${filteredProducts.length} Products`
+                : `${filteredProducts.length} ${
+                    filteredProducts.length === 1 ? 'Product' : 'Products'
+                  }`}
             </p>
           </div>
         </motion.div>
@@ -708,6 +715,13 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
           </motion.div>
         ) : (
           <>
+          {quotaExceeded && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span className="font-medium">
+                Showing {products.length} cached products — Firestore daily free read quota is reached for today. Remaining products will load automatically after the daily quota resets or once the database plan is upgraded.
+              </span>
+            </div>
+          )}
           <div
             key={`${selectedCategory}-${sortBy}`}
             className={`grid ${responsiveGridClasses}`}
@@ -976,11 +990,11 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                 type="button"
                 whileHover={{ y: -2, scale: 1.02 }}
                 whileTap={{ scale: 0.97 }}
-                onClick={() => setVisibleLimit((prev) => prev + 24)}
+                onClick={() => setVisibleLimit((prev) => prev + 30)}
                 className="inline-flex items-center gap-2 px-6 py-2.5 bg-white border border-zinc-300 hover:border-[#0F5C58] hover:text-[#0F5C58] text-zinc-900 text-xs sm:text-sm font-semibold rounded-xl transition-colors cursor-pointer shadow-2xs"
               >
                 <span>
-                  Show More Products ({Math.min(24, filteredProducts.length - visibleProducts.length)} more)
+                  Show More Products ({Math.min(30, filteredProducts.length - visibleProducts.length)} more)
                 </span>
                 <ArrowRight className="w-4 h-4" />
               </motion.button>

@@ -124,7 +124,7 @@ export const WishlistView: React.FC<WishlistViewProps> = ({
                 viewport={{ once: true, amount: 0.08 }}
                 transition={{
                   duration: 0.42,
-                  delay: (idx % 12) * 0.05,
+                  delay: (idx % 8) * 0.025,
                   ease: [0.16, 1, 0.3, 1],
                 }}
                 whileHover={{

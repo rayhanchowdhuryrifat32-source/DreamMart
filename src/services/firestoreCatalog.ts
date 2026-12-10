@@ -11,6 +11,7 @@ import {
   orderBy,
   query,
   QueryDocumentSnapshot,
+  QuerySnapshot,
   serverTimestamp,
   setDoc,
   startAfter,
@@ -294,15 +295,19 @@ const CLOUD_CATALOG_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours (invalidated i
 const IDB_NAME = 'dreammart_catalog_cache_db';
 const IDB_STORE = 'snapshots';
 const IDB_RECORD_KEY = 'catalog_v1';
-const FIRST_PAGE_LIMIT = 12;
-const REMAINING_PAGE_LIMIT = 108;
+const FIRST_PAGE_LIMIT = 30;
+const BACKGROUND_CHUNK_LIMIT = 30;
+const MAX_BACKGROUND_CHUNKS = 10;
 const INITIAL_FETCH_TIMEOUT_MS = 9000;
-const REMAINING_FETCH_TIMEOUT_MS = 12000;
+const REMAINING_FETCH_TIMEOUT_MS = 9000;
+const CACHE_SCHEMA_VERSION = 2;
 
 interface CachedCloudCatalogPayload {
   savedAt: number;
   timestamp?: number;
   compact?: boolean;
+  complete?: boolean;
+  cacheVersion?: number;
   snapshot: CloudCatalogSnapshot;
 }
 
@@ -419,12 +424,17 @@ async function readBestCachedCloudCatalog(
   return null;
 }
 
-function writeCachedCloudCatalog(snapshot: CloudCatalogSnapshot): void {
+function writeCachedCloudCatalog(
+  snapshot: CloudCatalogSnapshot,
+  options?: { complete?: boolean }
+): void {
   if (typeof window === 'undefined' || !snapshot.hasCloudData) return;
   const now = Date.now();
   const payload: CachedCloudCatalogPayload = {
     savedAt: now,
     timestamp: now,
+    complete: options?.complete ?? false,
+    cacheVersion: CACHE_SCHEMA_VERSION,
     snapshot: {
       products: snapshot.products,
       settings: snapshot.settings,
@@ -461,6 +471,8 @@ function writeCachedCloudCatalog(snapshot: CloudCatalogSnapshot): void {
       savedAt: now,
       timestamp: now,
       compact: true,
+      complete: options?.complete ?? false,
+      cacheVersion: CACHE_SCHEMA_VERSION,
       snapshot: {
         products: snapshot.products.map((p) => ({
           ...p,
@@ -477,6 +489,70 @@ function writeCachedCloudCatalog(snapshot: CloudCatalogSnapshot): void {
   } catch {
     // localStorage quota reached; IndexedDB still holds the complete cache
   }
+}
+
+export type CatalogMutationPatch =
+  | { type: 'upsert_product'; product: Product }
+  | { type: 'delete_product'; productId: string }
+  | { type: 'update_settings'; settings: StoreSettings }
+  | { type: 'refresh_remote'; force?: boolean };
+
+export function persistCloudCatalogSnapshot(snapshot: CloudCatalogSnapshot): void {
+  writeCachedCloudCatalog(snapshot, { complete: true });
+}
+
+function patchCachedCloudCatalog(
+  mutator: (current: CloudCatalogSnapshot) => CloudCatalogSnapshot
+): void {
+  if (typeof window === 'undefined') return;
+  const localHit = readCachedCloudCatalogLocal(true);
+  if (localHit && !localHit.payload.compact) {
+    writeCachedCloudCatalog(mutator(localHit.payload.snapshot), {
+      complete: Boolean(localHit.payload.complete),
+    });
+    return;
+  }
+  void readCachedCloudCatalogIdb().then((idbHit) => {
+    const base = idbHit?.payload.snapshot || localHit?.payload.snapshot;
+    if (base) {
+      writeCachedCloudCatalog(mutator(base), {
+        complete: Boolean(idbHit?.payload.complete ?? localHit?.payload.complete),
+      });
+    }
+  });
+}
+
+export function upsertCachedCatalogProduct(product: Product): void {
+  patchCachedCloudCatalog((current) => {
+    const exists = current.products.some((p) => p.id === product.id);
+    const nextProducts = exists
+      ? current.products.map((p) =>
+          p.id === product.id
+            ? { ...product, createdAt: product.createdAt || p.createdAt }
+            : p
+        )
+      : [product, ...current.products];
+    return {
+      ...current,
+      products: nextProducts,
+      hasCloudData: true,
+    };
+  });
+}
+
+export function removeCachedCatalogProduct(productId: string): void {
+  patchCachedCloudCatalog((current) => ({
+    ...current,
+    products: current.products.filter((p) => p.id !== productId),
+  }));
+}
+
+export function updateCachedStoreSettings(settings: StoreSettings): void {
+  patchCachedCloudCatalog((current) => ({
+    ...current,
+    settings,
+    hasCloudData: true,
+  }));
 }
 
 export function invalidateCloudCatalogCache(): void {
@@ -530,6 +606,7 @@ function mergeProductLists(primary: Product[], secondary: Product[]): Product[] 
 export async function fetchCloudCatalogSnapshot(options?: {
   bypassCache?: boolean;
   onProgressiveUpdate?: (snapshot: CloudCatalogSnapshot) => void;
+  shouldCancel?: () => boolean;
 }): Promise<CloudCatalogSnapshot> {
   if (!options?.bypassCache) {
     const cached = await readBestCachedCloudCatalog(false);
@@ -617,8 +694,11 @@ export async function fetchCloudCatalogSnapshot(options?: {
   if (quotaExceeded) {
     const stale = await readBestCachedCloudCatalog(true);
     if (stale) {
+      const mergedProducts = hasAnyCloudProducts
+        ? mergeProductLists(firstBatchProducts, stale.snapshot.products)
+        : stale.snapshot.products;
       return {
-        products: hasAnyCloudProducts ? firstBatchProducts : stale.snapshot.products,
+        products: mergedProducts,
         settings: latestSettings || stale.snapshot.settings,
         hasCloudData: stale.snapshot.hasCloudData || hasAnyCloudProducts || hasCloudSettings,
         quotaExceeded: true,
@@ -634,58 +714,69 @@ export async function fetchCloudCatalogSnapshot(options?: {
 
   let finalProducts = firstBatchProducts;
 
-  // Progressive render: emit & cache first 12 products right away before loading any remaining pages
-  if (usedOrderedQuery && orderedLastDoc && options?.onProgressiveUpdate) {
+  // Progressive render: show & cache first 30 products immediately, then stream remaining items in fast 30-item chunks
+  if (usedOrderedQuery && orderedLastDoc && !options?.shouldCancel?.()) {
     const stage1Snapshot: CloudCatalogSnapshot = {
       products: firstBatchProducts,
       settings: latestSettings,
       hasCloudData: hasAnyCloudProducts || hasCloudSettings,
     };
-    writeCachedCloudCatalog(stage1Snapshot);
-    options.onProgressiveUpdate(stage1Snapshot);
+    options?.onProgressiveUpdate?.(stage1Snapshot);
+    writeCachedCloudCatalog(stage1Snapshot, { complete: false });
 
-    try {
-      const remainingSnap = await withTimeout(
-        getDocs(
-          query(
-            collection(db, 'products'),
-            orderBy('createdAt', 'desc'),
-            startAfter(orderedLastDoc),
-            limit(REMAINING_PAGE_LIMIT)
-          )
-        ),
-        REMAINING_FETCH_TIMEOUT_MS,
-        'Remaining catalog load timed out'
-      );
-      if (remainingSnap.size > 0) {
-        const restProducts = mapDocsToSortedProducts(remainingSnap.docs);
-        finalProducts = mergeProductLists(firstBatchProducts, restProducts);
-      }
-    } catch (pageErr) {
-      if (isQuotaExceededError(pageErr)) {
-        quotaExceeded = true;
+    let cursorDoc: QueryDocumentSnapshot<DocumentData, DocumentData> | null =
+      orderedLastDoc;
+
+    for (let pageIdx = 0; pageIdx < MAX_BACKGROUND_CHUNKS && cursorDoc; pageIdx += 1) {
+      if (options?.shouldCancel?.()) break;
+      try {
+        const nextSnap: QuerySnapshot<DocumentData, DocumentData> = await withTimeout(
+          getDocs(
+            query(
+              collection(db, 'products'),
+              orderBy('createdAt', 'desc'),
+              startAfter(cursorDoc),
+              limit(BACKGROUND_CHUNK_LIMIT)
+            )
+          ),
+          REMAINING_FETCH_TIMEOUT_MS,
+          'Background catalog chunk timed out'
+        );
+
+        if (options?.shouldCancel?.()) break;
+        if (nextSnap.size === 0) {
+          cursorDoc = null;
+          break;
+        }
+
+        const chunkProducts = mapDocsToSortedProducts(nextSnap.docs);
+        finalProducts = mergeProductLists(finalProducts, chunkProducts);
+
+        const hasMore: boolean = nextSnap.docs.length === BACKGROUND_CHUNK_LIMIT;
+        cursorDoc = hasMore ? nextSnap.docs[nextSnap.docs.length - 1] : null;
+
+        if (hasMore) {
+          const progressSnapshot: CloudCatalogSnapshot = {
+            products: finalProducts,
+            settings: latestSettings,
+            hasCloudData: finalProducts.length > 0 || hasCloudSettings,
+          };
+          options?.onProgressiveUpdate?.(progressSnapshot);
+          writeCachedCloudCatalog(progressSnapshot, { complete: false });
+        }
+      } catch (pageErr) {
+        if (isQuotaExceededError(pageErr)) {
+          quotaExceeded = true;
+        }
+        break;
       }
     }
-  } else if (usedOrderedQuery && orderedLastDoc) {
-    try {
-      const remainingSnap = await withTimeout(
-        getDocs(
-          query(
-            collection(db, 'products'),
-            orderBy('createdAt', 'desc'),
-            startAfter(orderedLastDoc),
-            limit(REMAINING_PAGE_LIMIT)
-          )
-        ),
-        REMAINING_FETCH_TIMEOUT_MS,
-        'Remaining catalog load timed out'
-      );
-      if (remainingSnap.size > 0) {
-        const restProducts = mapDocsToSortedProducts(remainingSnap.docs);
-        finalProducts = mergeProductLists(firstBatchProducts, restProducts);
-      }
-    } catch {
-      // keep first batch
+  }
+
+  if (quotaExceeded) {
+    const stale = await readBestCachedCloudCatalog(true);
+    if (stale) {
+      finalProducts = mergeProductLists(finalProducts, stale.snapshot.products);
     }
   }
 
@@ -699,13 +790,16 @@ export async function fetchCloudCatalogSnapshot(options?: {
     }
   }
 
+  const isComplete = !quotaExceeded && !options?.shouldCancel?.();
   const snapshot: CloudCatalogSnapshot = {
     products: finalProducts,
     settings: latestSettings,
     hasCloudData: finalProducts.length > 0 || hasCloudSettings,
     ...(quotaExceeded ? { quotaExceeded: true } : {}),
   };
-  writeCachedCloudCatalog(snapshot);
+  if (!quotaExceeded || finalProducts.length > 0) {
+    writeCachedCloudCatalog(snapshot, { complete: isComplete });
+  }
   return snapshot;
 }
 
@@ -731,6 +825,9 @@ export function subscribeToCloudCatalog(
     };
   }
 
+  const isCompleteCurrentCache = (payload: CachedCloudCatalogPayload): boolean =>
+    Boolean(payload.complete) && payload.cacheVersion === CACHE_SCHEMA_VERSION;
+
   // 1. Check fresh localStorage cache (between 7 AM and 1 AM BD time) to save Firestore reads
   const freshLocal = readCachedCloudCatalogLocal(false);
   if (freshLocal && !cancelled) {
@@ -738,28 +835,43 @@ export function subscribeToCloudCatalog(
   }
 
   const hydrate = async () => {
-    if (freshLocal?.isFresh && !freshLocal.payload.compact) {
+    if (
+      freshLocal?.isFresh &&
+      !freshLocal.payload.compact &&
+      isCompleteCurrentCache(freshLocal.payload)
+    ) {
       return;
     }
 
-    // 2. Check IndexedDB if fresh (or upgrade compact thumbnail mirror locally with 0 Firestore reads)
+    // 2. Check IndexedDB if fresh & complete (or show cached items immediately while refreshing incomplete/legacy caches)
     const idbHit = await readCachedCloudCatalogIdb();
-    if (idbHit?.isFresh && !cancelled) {
+    if (idbHit?.isFresh && isCompleteCurrentCache(idbHit.payload) && !cancelled) {
       onUpdate(idbHit.payload.snapshot);
       return;
     }
 
-    if (freshLocal?.isFresh) {
-      return;
+    const hasImmediateCache = Boolean(
+      (freshLocal?.payload.snapshot.products.length || 0) > 0 ||
+        (idbHit?.payload.snapshot.products.length || 0) > 0
+    );
+
+    if (
+      idbHit &&
+      !cancelled &&
+      idbHit.payload.snapshot.products.length >
+        (freshLocal?.payload.snapshot.products.length || 0)
+    ) {
+      onUpdate(idbHit.payload.snapshot);
     }
 
-    // 3. No fresh local cache -> show loading spinner/skeleton while fetching from Firestore
-    if (!cancelled) {
+    // 3. No fresh complete cache -> fetch from Firestore (show loading state only if no cached products exist yet)
+    if (!cancelled && !hasImmediateCache) {
       options?.onFetchingStart?.();
     }
 
     const freshSnapshot = await fetchCloudCatalogSnapshot({
       bypassCache: true,
+      shouldCancel: () => cancelled,
       onProgressiveUpdate: (partial) => {
         if (!cancelled) {
           onUpdate(partial);
@@ -906,10 +1018,23 @@ function buildSanitizedCreateDoc(input: ProductSaveInput): Record<string, unknow
   return docData;
 }
 
+function buildClientProductFromBase(
+  id: string,
+  base: Record<string, unknown>,
+  existingCreatedAt?: unknown
+): Product {
+  const nowIso = new Date().toISOString();
+  return mapProductDoc(id, {
+    ...base,
+    createdAt: toIsoTime(existingCreatedAt) || nowIso,
+    updatedAt: nowIso,
+  });
+}
+
 export async function createCloudProduct(
   input: ProductSaveInput,
   explicitId?: string
-): Promise<string> {
+): Promise<Product> {
   await connectCloudAdminWithGoogle();
   const productId =
     explicitId && BLUEPRINT_LIMITS.ID_PATTERN.test(explicitId)
@@ -920,17 +1045,22 @@ export async function createCloudProduct(
   const path = `products/${productId}`;
   try {
     await setDoc(doc(db, 'products', productId), payload);
-    invalidateCloudCatalogCache();
-    return productId;
+    const createdProduct = buildClientProductFromBase(productId, payload);
+    upsertCachedCatalogProduct(createdProduct);
+    return createdProduct;
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      throw new Error(parseFirestoreErrorMessage(error));
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
 export async function updateCloudProduct(
   productId: string,
-  input: ProductSaveInput
-): Promise<void> {
+  input: ProductSaveInput,
+  existingCreatedAt?: unknown
+): Promise<Product> {
   await connectCloudAdminWithGoogle();
   if (!BLUEPRINT_LIMITS.ID_PATTERN.test(productId)) {
     throw new Error('Invalid product ID.');
@@ -938,42 +1068,67 @@ export async function updateCloudProduct(
 
   const ref = doc(db, 'products', productId);
   const path = `products/${productId}`;
+  const base = buildSanitizedCreateDoc(input);
+  const updatePayload: Record<string, unknown> = {
+    name: base.name,
+    nameEn: base.nameEn,
+    sku: base.sku,
+    category: base.category,
+    price: base.price,
+    stock: base.stock,
+    description: base.description,
+    sizes: base.sizes,
+    colors: base.colors,
+    variants: base.variants,
+    featured: base.featured,
+    active: base.active,
+    subcategory: 'subcategory' in base ? base.subcategory : deleteField(),
+    badge: 'badge' in base ? base.badge : deleteField(),
+    discountPrice: 'discountPrice' in base ? base.discountPrice : deleteField(),
+    imageUrl: 'imageUrl' in base ? base.imageUrl : deleteField(),
+    images: 'images' in base ? base.images : deleteField(),
+    svgKey: 'svgKey' in base ? base.svgKey : deleteField(),
+    updatedAt: serverTimestamp(),
+  };
 
   try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      const createPayload = buildSanitizedCreateDoc(input);
-      await setDoc(ref, createPayload);
-      invalidateCloudCatalogCache();
-      return;
+    // Update directly without a getDoc pre-read (0 Firestore reads)
+    await updateDoc(ref, updatePayload);
+    const updatedProduct = buildClientProductFromBase(
+      productId,
+      base,
+      existingCreatedAt
+    );
+    upsertCachedCatalogProduct(updatedProduct);
+    return updatedProduct;
+  } catch (error) {
+    const code =
+      typeof (error as { code?: unknown })?.code === 'string'
+        ? (error as { code: string }).code.toLowerCase()
+        : '';
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+
+    if (code === 'not-found' || msg.includes('no document to update')) {
+      try {
+        await setDoc(ref, base);
+        const createdProduct = buildClientProductFromBase(
+          productId,
+          base,
+          existingCreatedAt
+        );
+        upsertCachedCatalogProduct(createdProduct);
+        return createdProduct;
+      } catch (createError) {
+        if (isQuotaExceededError(createError)) {
+          throw new Error(parseFirestoreErrorMessage(createError));
+        }
+        handleFirestoreError(createError, OperationType.WRITE, path);
+      }
     }
 
-    const base = buildSanitizedCreateDoc(input);
-    const updatePayload: Record<string, unknown> = {
-      name: base.name,
-      nameEn: base.nameEn,
-      sku: base.sku,
-      category: base.category,
-      price: base.price,
-      stock: base.stock,
-      description: base.description,
-      sizes: base.sizes,
-      colors: base.colors,
-      variants: base.variants,
-      featured: base.featured,
-      active: base.active,
-      subcategory: 'subcategory' in base ? base.subcategory : deleteField(),
-      badge: 'badge' in base ? base.badge : deleteField(),
-      discountPrice: 'discountPrice' in base ? base.discountPrice : deleteField(),
-      imageUrl: 'imageUrl' in base ? base.imageUrl : deleteField(),
-      images: 'images' in base ? base.images : deleteField(),
-      svgKey: 'svgKey' in base ? base.svgKey : deleteField(),
-      updatedAt: serverTimestamp(),
-    };
-
-    await updateDoc(ref, updatePayload);
-    invalidateCloudCatalogCache();
-  } catch (error) {
+    if (isQuotaExceededError(error)) {
+      throw new Error(parseFirestoreErrorMessage(error));
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -986,13 +1141,18 @@ export async function deleteCloudProduct(productId: string): Promise<void> {
   const path = `products/${productId}`;
   try {
     await deleteDoc(doc(db, 'products', productId));
-    invalidateCloudCatalogCache();
+    removeCachedCatalogProduct(productId);
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      throw new Error(parseFirestoreErrorMessage(error));
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-export async function saveCloudStoreSettings(settings: Omit<StoreSettings, 'updatedAt'>): Promise<void> {
+export async function saveCloudStoreSettings(
+  settings: Omit<StoreSettings, 'updatedAt'>
+): Promise<StoreSettings> {
   await connectCloudAdminWithGoogle();
 
   const cleanSettings: Record<string, unknown> = {
@@ -1051,8 +1211,16 @@ export async function saveCloudStoreSettings(settings: Omit<StoreSettings, 'upda
 
   try {
     await setDoc(doc(db, 'settings', 'store'), cleanSettings);
-    invalidateCloudCatalogCache();
+    const savedSettings = mapSettingsDoc({
+      ...cleanSettings,
+      updatedAt: new Date().toISOString(),
+    });
+    updateCachedStoreSettings(savedSettings);
+    return savedSettings;
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      throw new Error(parseFirestoreErrorMessage(error));
+    }
     handleFirestoreError(error, OperationType.WRITE, 'settings/store');
   }
 }
@@ -1357,6 +1525,9 @@ export async function submitCloudProductReview(
       updatedAt: new Date().toISOString(),
     };
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      throw new Error(parseFirestoreErrorMessage(error));
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -1626,6 +1797,9 @@ export async function saveCloudAdminPasswordCredential(
     });
     writeLocalStaticAdminCred(salt, passwordHash);
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      throw new Error(parseFirestoreErrorMessage(error));
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 

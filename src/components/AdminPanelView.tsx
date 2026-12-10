@@ -30,11 +30,13 @@ import {
 import { auth } from '../firebase';
 import {
   AdminCredentialMeta,
+  CatalogMutationPatch,
   connectCloudAdminWithGoogle,
   createCloudProduct,
   deleteCloudProduct,
   disconnectCloudAdmin,
   fetchCloudAdminCredentialMeta,
+  isQuotaExceededError,
   isSafeImageReference,
   parseFirestoreErrorMessage,
   saveCloudAdminPasswordCredential,
@@ -69,7 +71,8 @@ interface AdminPanelViewProps {
   storeSettings: StoreSettings | null;
   cloudHasData?: boolean;
   catalogQuotaExceeded?: boolean;
-  onCatalogMutated: () => Promise<void>;
+  onCatalogMutated: (patch?: CatalogMutationPatch) => Promise<void>;
+  onQuotaExceeded?: () => void;
   onTokenUpdated?: (nextToken: string) => void;
   onSignOut: () => void;
   onSessionExpired: () => void;
@@ -85,6 +88,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   cloudHasData = false,
   catalogQuotaExceeded = false,
   onCatalogMutated,
+  onQuotaExceeded,
   onTokenUpdated,
   onSignOut,
   onGoStorefront,
@@ -98,7 +102,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const deferredSearchInv = useDeferredValue(searchInv);
   const [categoryFilter, setCategoryFilter] = useState<ProductCategory | 'all'>('all');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
+  const [pageSize, setPageSize] = useState(30);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
 
@@ -212,12 +216,6 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         setCloudAuthorized(ok);
         if (ok) {
           setCloudAuthMsg(null);
-          try {
-            const meta = await fetchCloudAdminCredentialMeta();
-            if (active) setAdminCredMeta(meta);
-          } catch {
-            // ignore metadata read errors
-          }
         } else {
           setAdminCredMeta(null);
         }
@@ -236,8 +234,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       await connectCloudAdminWithGoogle();
       setCloudAuthorized(true);
       setActionMsg('Cloud storage connected. Every change saves permanently to Firestore.');
-      await onCatalogMutated();
+      await onCatalogMutated({ type: 'refresh_remote', force: !cloudHasData });
     } catch (err) {
+      if (isQuotaExceededError(err)) {
+        onQuotaExceeded?.();
+      }
       setCloudAuthMsg(
         parseFirestoreErrorMessage(
           err,
@@ -453,37 +454,40 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             .slice(0, BLUEPRINT_LIMITS.VARIANTS_MAX);
 
           try {
-            await updateCloudProduct(editingProduct.id, {
-              name: cleanName,
-              nameEn: cleanName,
-              sku: cleanSku,
-              category: pCategory,
-              subcategory: cleanSubcategory,
-              badge: cleanBadge,
-              price: parsedPrice,
-              discountPrice: parsedDiscount,
-              stock: parsedStock,
-              description: cleanDesc,
-              images: mergedImages,
-              imageUrl: mergedImages[0] || '',
-              svgKey: pSvgKey,
-              sizes: sizesArr.length > 0 ? sizesArr : ['Standard'],
-              colors: colorsArr.length > 0 ? colorsArr : ['Default'],
-              featured: pFeatured,
-              active: pActive,
-            });
-            setEditingProduct((prev) =>
-              prev
-                ? { ...prev, images: mergedImages, imageUrl: mergedImages[0] || '' }
-                : prev
+            const updatedProduct = await updateCloudProduct(
+              editingProduct.id,
+              {
+                name: cleanName,
+                nameEn: cleanName,
+                sku: cleanSku,
+                category: pCategory,
+                subcategory: cleanSubcategory,
+                badge: cleanBadge,
+                price: parsedPrice,
+                discountPrice: parsedDiscount,
+                stock: parsedStock,
+                description: cleanDesc,
+                images: mergedImages,
+                imageUrl: mergedImages[0] || '',
+                svgKey: pSvgKey,
+                sizes: sizesArr.length > 0 ? sizesArr : ['Standard'],
+                colors: colorsArr.length > 0 ? colorsArr : ['Default'],
+                featured: pFeatured,
+                active: pActive,
+              },
+              editingProduct.createdAt
             );
-            await onCatalogMutated();
+            setEditingProduct(updatedProduct);
+            await onCatalogMutated({ type: 'upsert_product', product: updatedProduct });
             setUploadNotice(
               `${uploadedUrls.length} image(s) optimized (~${avgKb} KB avg) & auto-saved permanently to Firestore.`
             );
             setActionMsg(`"${cleanName}" images auto-saved permanently to cloud.`);
             return;
           } catch (saveErr) {
+            if (isQuotaExceededError(saveErr)) {
+              onQuotaExceeded?.();
+            }
             setFormError(
               parseFirestoreErrorMessage(
                 saveErr,
@@ -613,16 +617,24 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         active: pActive,
       };
 
+      let savedProduct: Product;
       if (editingProduct) {
-        await updateCloudProduct(editingProduct.id, bodyPayload);
+        savedProduct = await updateCloudProduct(
+          editingProduct.id,
+          bodyPayload,
+          editingProduct.createdAt
+        );
         setActionMsg(`"${cleanName}" updated and saved permanently to cloud.`);
       } else {
-        await createCloudProduct(bodyPayload);
+        savedProduct = await createCloudProduct(bodyPayload);
         setActionMsg(`"${cleanName}" added and saved permanently to cloud.`);
       }
-      await onCatalogMutated();
+      await onCatalogMutated({ type: 'upsert_product', product: savedProduct });
       setModalOpen(false);
     } catch (err) {
+      if (isQuotaExceededError(err)) {
+        onQuotaExceeded?.();
+      }
       setFormError(
         parseFirestoreErrorMessage(err, 'Failed to save product. Please try again.')
       );
@@ -635,18 +647,32 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     const nextStock = Math.max(0, prod.stock + delta);
     if (nextStock === prod.stock) return;
     try {
-      await updateCloudProduct(prod.id, { ...prod, stock: nextStock });
-      await onCatalogMutated();
+      const updated = await updateCloudProduct(
+        prod.id,
+        { ...prod, stock: nextStock },
+        prod.createdAt
+      );
+      await onCatalogMutated({ type: 'upsert_product', product: updated });
     } catch (err) {
+      if (isQuotaExceededError(err)) {
+        onQuotaExceeded?.();
+      }
       setActionMsg(parseFirestoreErrorMessage(err, 'Failed to update stock.'));
     }
   };
 
   const handleToggleProductActive = async (prod: Product) => {
     try {
-      await updateCloudProduct(prod.id, { ...prod, active: !prod.active });
-      await onCatalogMutated();
+      const updated = await updateCloudProduct(
+        prod.id,
+        { ...prod, active: !prod.active },
+        prod.createdAt
+      );
+      await onCatalogMutated({ type: 'upsert_product', product: updated });
     } catch (err) {
+      if (isQuotaExceededError(err)) {
+        onQuotaExceeded?.();
+      }
       setActionMsg(parseFirestoreErrorMessage(err, 'Failed to update product status.'));
     }
   };
@@ -656,8 +682,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       await deleteCloudProduct(prod.id);
       setConfirmDeleteId(null);
       setActionMsg(`"${prod.name}" permanently deleted from the live storefront catalog.`);
-      await onCatalogMutated();
+      await onCatalogMutated({ type: 'delete_product', productId: prod.id });
     } catch (err) {
+      if (isQuotaExceededError(err)) {
+        onQuotaExceeded?.();
+      }
       setActionMsg(parseFirestoreErrorMessage(err, 'Failed to delete product.'));
     }
   };
@@ -696,7 +725,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         outsideFee <= 50000;
 
       if (canAutoSaveSettings && normalizedWa) {
-        await saveCloudStoreSettings({
+        const savedSettings = await saveCloudStoreSettings({
           storeName: (sStoreName.trim() || 'DreamMart').slice(0, 100),
           storeLogoUrl: result.url,
           storeContactNumber: sContactPhone.trim(),
@@ -716,7 +745,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           seoDescription: sSeoDescription.trim(),
           ogImageUrl: sOgImageUrl.trim(),
         });
-        await onCatalogMutated();
+        await onCatalogMutated({ type: 'update_settings', settings: savedSettings });
         setSettingsMsg({
           type: 'success',
           text: `Logo optimized (${result.kbSize} KB) & auto-saved permanently to Firestore.`,
@@ -728,12 +757,16 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         });
       }
     } catch (err) {
+      if (isQuotaExceededError(err)) {
+        onQuotaExceeded?.();
+      }
       setSettingsMsg({
         type: 'error',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Logo upload failed. You can paste an HTTPS logo URL instead.',
+        text: isQuotaExceededError(err)
+          ? parseFirestoreErrorMessage(err)
+          : err instanceof Error
+          ? err.message
+          : 'Logo upload failed. You can paste an HTTPS logo URL instead.',
       });
     } finally {
       setUploadingLogo(false);
@@ -782,7 +815,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
     setSavingSettings(true);
     try {
-      await saveCloudStoreSettings({
+      const savedSettings = await saveCloudStoreSettings({
         storeName: (sStoreName.trim() || 'DreamMart').slice(0, 100),
         storeLogoUrl: sStoreLogoUrl.trim(),
         storeContactNumber: sContactPhone.trim(),
@@ -802,12 +835,15 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         seoDescription: sSeoDescription.trim(),
         ogImageUrl: sOgImageUrl.trim(),
       });
-      await onCatalogMutated();
+      await onCatalogMutated({ type: 'update_settings', settings: savedSettings });
       setSettingsMsg({
         type: 'success',
         text: 'Store settings, 3-zone delivery rates, and WhatsApp number saved permanently.',
       });
     } catch (err) {
+      if (isQuotaExceededError(err)) {
+        onQuotaExceeded?.();
+      }
       setSettingsMsg({
         type: 'error',
         text: parseFirestoreErrorMessage(err, 'Failed to save settings permanently.'),
@@ -873,7 +909,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
     setSavingSeo(true);
     try {
-      await saveCloudStoreSettings({
+      const savedSettings = await saveCloudStoreSettings({
         storeName: (sStoreName.trim() || storeSettings?.storeName || 'DreamMart').slice(0, 100),
         storeLogoUrl: sStoreLogoUrl.trim(),
         storeContactNumber: sContactPhone.trim(),
@@ -902,12 +938,15 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         seoDescription: sSeoDescription.trim().slice(0, BLUEPRINT_LIMITS.SEO_DESCRIPTION_MAX),
         ogImageUrl: cleanOgUrl.slice(0, BLUEPRINT_LIMITS.IMAGE_URL_MAX),
       });
-      await onCatalogMutated();
+      await onCatalogMutated({ type: 'update_settings', settings: savedSettings });
       setSeoMsg({
         type: 'success',
         text: 'SEO meta title, description, and OpenGraph image saved & synced live.',
       });
     } catch (err) {
+      if (isQuotaExceededError(err)) {
+        onQuotaExceeded?.();
+      }
       setSeoMsg({
         type: 'error',
         text: parseFirestoreErrorMessage(
@@ -1807,7 +1846,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                         aria-label="Products per page"
                         className="px-2 py-1 bg-white border border-zinc-200 rounded-md text-xs text-zinc-700 cursor-pointer"
                       >
-                        <option value={25}>25 / page</option>
+                        <option value={30}>30 / page</option>
                         <option value={50}>50 / page</option>
                         <option value={100}>100 / page</option>
                       </select>

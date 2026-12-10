@@ -27,12 +27,14 @@ import { OrderTrackingView } from './components/OrderTrackingView';
 import { AdminLoginView } from './components/AdminLoginView';
 import { AdminPanelView } from './components/AdminPanelView';
 import {
+  CatalogMutationPatch,
   connectCloudAdminWithGoogle,
   fetchCloudCatalogSnapshot,
   getRecentCachedCloudCatalog,
   invalidateCloudCatalogCache,
   isBangladeshQuietHours,
   parseFirestoreErrorMessage,
+  persistCloudCatalogSnapshot,
   saveCloudAdminPasswordCredential,
   subscribeToCloudCatalog,
   updateStaticHostPasswordWithCurrent,
@@ -326,20 +328,75 @@ function MainApp() {
     }, 60);
   }, []);
 
-  const refreshAdminCatalog = useCallback(async () => {
-    invalidateCloudCatalogCache();
-    const snapshot = await fetchCloudCatalogSnapshot({ bypassCache: true });
-    setCloudHasData(snapshot.hasCloudData);
-    setCatalogQuotaExceeded(Boolean(snapshot.quotaExceeded));
-    const normalizedAll = snapshot.products.map((item) =>
-      normalizeProductRecord(item.id, item)
-    );
-    setAdminProducts(normalizedAll);
-    setProducts(normalizedAll.filter((p) => p.active));
-    if (snapshot.settings) {
-      setStoreSettings(snapshot.settings);
-    }
-  }, []);
+  const refreshAdminCatalog = useCallback(
+    async (patch?: CatalogMutationPatch) => {
+      if (patch?.type === 'upsert_product') {
+        const normalized = normalizeProductRecord(patch.product.id, patch.product);
+        setAdminProducts((prev) => {
+          const exists = prev.some((p) => p.id === normalized.id);
+          const nextAll = exists
+            ? prev.map((p) =>
+                p.id === normalized.id
+                  ? { ...normalized, createdAt: normalized.createdAt || p.createdAt }
+                  : p
+              )
+            : [normalized, ...prev];
+          setProducts(nextAll.filter((p) => p.active));
+          persistCloudCatalogSnapshot({
+            products: nextAll,
+            settings: storeSettings,
+            hasCloudData: true,
+          });
+          return nextAll;
+        });
+        setCloudHasData(true);
+        return;
+      }
+
+      if (patch?.type === 'delete_product') {
+        setAdminProducts((prev) => {
+          const nextAll = prev.filter((p) => p.id !== patch.productId);
+          setProducts(nextAll.filter((p) => p.active));
+          persistCloudCatalogSnapshot({
+            products: nextAll,
+            settings: storeSettings,
+            hasCloudData: nextAll.length > 0 || Boolean(storeSettings),
+          });
+          return nextAll;
+        });
+        return;
+      }
+
+      if (patch?.type === 'update_settings') {
+        setStoreSettings(patch.settings);
+        setCloudHasData(true);
+        persistCloudCatalogSnapshot({
+          products: adminProducts,
+          settings: patch.settings,
+          hasCloudData: true,
+        });
+        return;
+      }
+
+      if (patch?.type === 'refresh_remote' && !patch.force) {
+        return;
+      }
+
+      invalidateCloudCatalogCache();
+      const snapshot = await fetchCloudCatalogSnapshot({ bypassCache: true });
+      setCloudHasData(snapshot.hasCloudData);
+      setCatalogQuotaExceeded(Boolean(snapshot.quotaExceeded));
+      const normalizedAll = snapshot.products.map((item) =>
+        normalizeProductRecord(item.id, item)
+      );
+      setAdminProducts(normalizedAll);
+      setProducts(normalizedAll.filter((p) => p.active));
+      if (snapshot.settings) {
+        setStoreSettings(snapshot.settings);
+      }
+    },
+    [adminProducts, storeSettings]
+  );
 
   const cleanPasswordInput = (raw: string) =>
     raw.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').trim();
@@ -747,6 +804,7 @@ function MainApp() {
         cloudHasData={cloudHasData}
         catalogQuotaExceeded={catalogQuotaExceeded}
         onCatalogMutated={refreshAdminCatalog}
+        onQuotaExceeded={() => setCatalogQuotaExceeded(true)}
         onTokenUpdated={setAdminToken}
         onSignOut={handleAdminSignOut}
         onSessionExpired={handleAdminSignOut}
