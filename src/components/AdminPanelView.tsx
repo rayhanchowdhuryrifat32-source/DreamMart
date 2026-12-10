@@ -68,6 +68,7 @@ interface AdminPanelViewProps {
   products: Product[];
   storeSettings: StoreSettings | null;
   cloudHasData?: boolean;
+  catalogQuotaExceeded?: boolean;
   onCatalogMutated: () => Promise<void>;
   onTokenUpdated?: (nextToken: string) => void;
   onSignOut: () => void;
@@ -82,6 +83,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   products,
   storeSettings,
   cloudHasData = false,
+  catalogQuotaExceeded = false,
   onCatalogMutated,
   onTokenUpdated,
   onSignOut,
@@ -1196,7 +1198,26 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             </div>
           )}
 
-          {!storeSettings && (
+          {catalogQuotaExceeded && (
+            <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 space-y-1.5 text-xs text-amber-950">
+              <p className="font-semibold text-sm">
+                Firestore Daily Free Read Quota Exceeded — Your Saved Products Are Safe
+              </p>
+              <p className="text-amber-900 leading-relaxed">
+                None of your products were deleted. The free-tier database reached its daily read unit cap (resets at midnight Pacific Time). You can wait for the daily reset or upgrade the database in Firebase Console:
+              </p>
+              <a
+                href="https://console.firebase.google.com/project/gen-lang-client-0085240816/firestore/databases/ai-studio-5022068a-121f-496b-a17b-f37f42ea484d/data?openUpgradeDialog=true"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center font-semibold text-[#0F5C58] underline hover:text-[#0B4643]"
+              >
+                Open Firebase Database Upgrade &amp; Quota Details
+              </a>
+            </div>
+          )}
+
+          {!storeSettings && !catalogQuotaExceeded && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-3">
                 <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
@@ -1431,7 +1452,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   {paginatedProducts.length === 0 ? (
                     <div className="py-10 px-4 text-center space-y-3">
                       <p className="text-sm font-semibold text-zinc-800">
-                        No products matched your current filter
+                        {products.length === 0 && catalogQuotaExceeded
+                          ? 'Products hidden temporarily — Firestore daily read quota reached'
+                          : products.length === 0
+                          ? 'No products in your live database yet'
+                          : 'No products matched your current filter'}
                       </p>
                       <div className="flex flex-wrap items-center justify-center gap-2">
                         {(searchInv || categoryFilter !== 'all') && (
@@ -1607,7 +1632,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                         <tr>
                           <td colSpan={6} className="py-12 px-5 text-center space-y-3">
                             <p className="text-sm font-semibold text-zinc-800">
-                              {products.length === 0
+                              {products.length === 0 && catalogQuotaExceeded
+                                ? 'Products hidden temporarily — Firestore daily read quota reached (your products are safe)'
+                                : products.length === 0
                                 ? 'No products in your live database yet'
                                 : 'No products matched your current filter'}
                             </p>

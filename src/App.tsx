@@ -29,7 +29,9 @@ import { AdminPanelView } from './components/AdminPanelView';
 import {
   connectCloudAdminWithGoogle,
   fetchCloudCatalogSnapshot,
+  getRecentCachedCloudCatalog,
   invalidateCloudCatalogCache,
+  isBangladeshQuietHours,
   parseFirestoreErrorMessage,
   saveCloudAdminPasswordCredential,
   subscribeToCloudCatalog,
@@ -66,16 +68,39 @@ function MainApp() {
   );
   const onAdminRoute = isAdminPath(pathname);
 
+  const [isQuietHours, setIsQuietHours] = useState<boolean>(() =>
+    isBangladeshQuietHours()
+  );
+
+  const [initialLocalCatalog] = useState<ReturnType<typeof getRecentCachedCloudCatalog>>(() =>
+    getRecentCachedCloudCatalog()
+  );
+
   const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [adminProducts, setAdminProducts] = useState<Product[]>([]);
-  const [cloudHasData, setCloudHasData] = useState(false);
+  const [adminProducts, setAdminProducts] = useState<Product[]>(() =>
+    (initialLocalCatalog?.products || []).map((item) =>
+      normalizeProductRecord(item.id, item)
+    )
+  );
+  const [cloudHasData, setCloudHasData] = useState(() =>
+    Boolean(initialLocalCatalog?.hasCloudData)
+  );
+  const [catalogQuotaExceeded, setCatalogQuotaExceeded] = useState(false);
 
   const [activeView, setActiveView] = useState<AppView>('storefront');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<ProductCategory | 'all'>('all');
-  const [products, setProducts] = useState<Product[]>([]);
-  const [productsLoading, setProductsLoading] = useState(true);
-  const [storeSettings, setStoreSettings] = useState<StoreSettings | null>(null);
+  const [products, setProducts] = useState<Product[]>(() =>
+    (initialLocalCatalog?.products || [])
+      .map((item) => normalizeProductRecord(item.id, item))
+      .filter((p) => p.active)
+  );
+  const [productsLoading, setProductsLoading] = useState(
+    () => !isQuietHours && !initialLocalCatalog
+  );
+  const [storeSettings, setStoreSettings] = useState<StoreSettings | null>(
+    () => initialLocalCatalog?.settings || null
+  );
   const [ratingsMap, setRatingsMap] = useState<
     Record<string, { avg: number; count: number }>
   >({});
@@ -132,6 +157,7 @@ function MainApp() {
   });
 
   const [cartOpen, setCartOpen] = useState(false);
+  const [cartAddedPulse, setCartAddedPulse] = useState(0);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(null);
   const [deepLinkChecked, setDeepLinkChecked] = useState(false);
@@ -184,7 +210,16 @@ function MainApp() {
     }
   }, [localDrafts]);
 
-  // Load live catalog & store settings dynamically from Firebase Firestore
+  // Re-check Bangladesh Time (1 AM - 7 AM window) every 30 seconds
+  useEffect(() => {
+    const checkQuietWindow = () => {
+      setIsQuietHours(isBangladeshQuietHours());
+    };
+    const timer = window.setInterval(checkQuietWindow, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Load live catalog & store settings (from localStorage when recent, or Firestore 7 AM – 1 AM BD time)
   useEffect(() => {
     let active = true;
 
@@ -214,25 +249,34 @@ function MainApp() {
       );
     };
 
-    const unsubFirestore = subscribeToCloudCatalog((snapshot) => {
-      if (!active) return;
-      setCloudHasData(snapshot.hasCloudData);
-      applyProductList(snapshot.products);
-      if (snapshot.settings) {
-        setStoreSettings(snapshot.settings);
+    const unsubFirestore = subscribeToCloudCatalog(
+      (snapshot) => {
+        if (!active) return;
+        setCloudHasData(snapshot.hasCloudData);
+        setCatalogQuotaExceeded(Boolean(snapshot.quotaExceeded));
+        applyProductList(snapshot.products);
+        if (snapshot.settings) {
+          setStoreSettings(snapshot.settings);
+        }
+        setProductsLoading(false);
+      },
+      {
+        skipNetworkDuringQuietHours: !onAdminRoute,
+        onFetchingStart: () => {
+          if (active) setProductsLoading(true);
+        },
       }
-      setProductsLoading(false);
-    });
+    );
 
     return () => {
       active = false;
       unsubFirestore();
     };
-  }, []);
+  }, [onAdminRoute, isQuietHours]);
 
   // Open product modal automatically when visiting a shared ?product=<id> link
   useEffect(() => {
-    if (deepLinkChecked || productsLoading || products.length === 0) return;
+    if (isQuietHours || deepLinkChecked || productsLoading || products.length === 0) return;
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const sharedProductId = params.get('product');
@@ -286,6 +330,7 @@ function MainApp() {
     invalidateCloudCatalogCache();
     const snapshot = await fetchCloudCatalogSnapshot({ bypassCache: true });
     setCloudHasData(snapshot.hasCloudData);
+    setCatalogQuotaExceeded(Boolean(snapshot.quotaExceeded));
     const normalizedAll = snapshot.products.map((item) =>
       normalizeProductRecord(item.id, item)
     );
@@ -534,6 +579,7 @@ function MainApp() {
           },
         ];
       });
+      setCartAddedPulse((prev) => prev + 1);
       if (openCheckout) {
         setCartOpen(true);
       } else {
@@ -699,6 +745,7 @@ function MainApp() {
         products={adminProducts}
         storeSettings={storeSettings}
         cloudHasData={cloudHasData}
+        catalogQuotaExceeded={catalogQuotaExceeded}
         onCatalogMutated={refreshAdminCatalog}
         onTokenUpdated={setAdminToken}
         onSignOut={handleAdminSignOut}
@@ -716,6 +763,7 @@ function MainApp() {
         searchQuery={searchQuery}
         onSearchChange={handleHeaderSearchChange}
         cartCount={cartCount}
+        cartAddedPulse={cartAddedPulse}
         wishlistCount={wishlistIds.size}
         onOpenCart={() => setCartOpen(true)}
         whatsappChatUrl={floatingWhatsAppUrl}
@@ -737,8 +785,10 @@ function MainApp() {
               transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
             >
               <StorefrontView
-                products={products}
-                loading={productsLoading}
+                products={isQuietHours ? [] : products}
+                loading={isQuietHours ? false : productsLoading}
+                quotaExceeded={catalogQuotaExceeded}
+                quietHoursHidden={isQuietHours}
                 searchQuery={searchQuery}
                 onSearchChange={setSearchQuery}
                 selectedCategory={selectedCategory}
@@ -763,7 +813,8 @@ function MainApp() {
               transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
             >
               <WishlistView
-                products={products}
+                products={isQuietHours ? [] : products}
+                quietHoursHidden={isQuietHours}
                 wishlistIds={wishlistIds}
                 onToggleWishlist={handleToggleWishlist}
                 onAddToCart={handleAddToCart}

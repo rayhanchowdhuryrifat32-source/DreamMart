@@ -3,10 +3,13 @@ import {
   ArrowRight,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Eye,
   Heart,
   LayoutGrid,
+  Loader2,
   MessageCircle,
+  Moon,
   Search,
   ShieldCheck,
   ShoppingBag,
@@ -31,6 +34,8 @@ import { ProductVisual } from './ProductVisual';
 interface StorefrontViewProps {
   products: Product[];
   loading: boolean;
+  quotaExceeded?: boolean;
+  quietHoursHidden?: boolean;
   searchQuery: string;
   onSearchChange: (query: string) => void;
   selectedCategory: ProductCategory | 'all';
@@ -65,6 +70,8 @@ const APPAREL_CATEGORIES: ProductCategory[] = [
 export const StorefrontView: React.FC<StorefrontViewProps> = ({
   products,
   loading,
+  quotaExceeded = false,
+  quietHoursHidden = false,
   searchQuery,
   onSearchChange,
   selectedCategory,
@@ -208,7 +215,11 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                 initial={{ opacity: 0, y: 18 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-                className="md:col-span-7 min-w-0 relative rounded-2xl overflow-hidden border border-zinc-200 min-h-[340px] sm:min-h-[420px] lg:min-h-[500px] flex flex-col justify-between shadow-sm bg-zinc-900"
+                className={`${
+                  !quietHoursHidden && activeSpotlight
+                    ? 'md:col-span-7'
+                    : 'md:col-span-12'
+                } min-w-0 relative rounded-2xl overflow-hidden border border-zinc-200 min-h-[340px] sm:min-h-[420px] lg:min-h-[500px] flex flex-col justify-between shadow-sm bg-zinc-900`}
               >
                 {/* Animated Ken Burns Clothing Lookbook Backdrop */}
                 <AnimatePresence mode="sync">
@@ -320,7 +331,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
               </motion.div>
 
               {/* Right Panel: Animated Apparel & Featured Product Spotlight */}
-              {activeSpotlight && (
+              {!quietHoursHidden && activeSpotlight && (
                 <motion.div
                   initial={{ opacity: 0, y: 18 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -606,21 +617,47 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
         </motion.div>
 
         {/* Product Grid: 2 Columns Mobile, 3 Columns Tablet, 4+ Columns Larger Desktop */}
-        {loading ? (
-          <div className={`grid ${responsiveGridClasses}`}>
-            {[1, 2, 3, 4, 5, 6, 7, 8].map((idx) => (
-              <div
-                key={idx}
-                className="bg-white border border-zinc-200 rounded-xl overflow-hidden animate-pulse"
-              >
-                <div className="aspect-[4/3] bg-zinc-100" />
-                <div className="p-3 sm:p-4 space-y-2.5">
-                  <div className="h-2.5 bg-zinc-100 rounded w-1/3" />
-                  <div className="h-4 bg-zinc-100 rounded w-3/4" />
-                  <div className="h-3.5 bg-zinc-100 rounded w-1/2" />
+        {quietHoursHidden ? (
+          <motion.div
+            initial={{ opacity: 0, scale: 0.98 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="bg-white border border-zinc-200 rounded-2xl py-14 px-6 text-center space-y-3"
+          >
+            <div className="w-12 h-12 rounded-full bg-teal-50 border border-teal-200 text-[#0F5C58] flex items-center justify-center mx-auto">
+              <Moon className="w-6 h-6" />
+            </div>
+            <p className="text-base sm:text-lg font-bold text-zinc-900">
+              Storefront Paused for Night Hours (1:00 AM – 7:00 AM BST)
+            </p>
+            <p className="text-sm text-zinc-600 max-w-lg mx-auto leading-relaxed">
+              Product display is temporarily hidden between 1:00 AM and 7:00 AM Bangladesh Time. Please come back between 7:00 AM and 1:00 AM BST to browse and order.
+            </p>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FAF8F5] border border-zinc-200 text-xs font-medium text-zinc-700">
+              <Clock className="w-3.5 h-3.5 text-[#0F5C58]" />
+              <span>Active Storefront Hours: 7:00 AM – 1:00 AM (Bangladesh Time)</span>
+            </div>
+          </motion.div>
+        ) : loading ? (
+          <div className="space-y-4">
+            <div className="flex items-center justify-center gap-2 text-xs sm:text-sm font-medium text-[#0F5C58] py-1">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Loading products from catalog...</span>
+            </div>
+            <div className={`grid ${responsiveGridClasses}`}>
+              {[1, 2, 3, 4, 5, 6, 7, 8].map((idx) => (
+                <div
+                  key={idx}
+                  className="bg-white border border-zinc-200 rounded-xl overflow-hidden animate-pulse"
+                >
+                  <div className="aspect-[4/3] bg-zinc-100" />
+                  <div className="p-3 sm:p-4 space-y-2.5">
+                    <div className="h-2.5 bg-zinc-100 rounded w-1/3" />
+                    <div className="h-4 bg-zinc-100 rounded w-3/4" />
+                    <div className="h-3.5 bg-zinc-100 rounded w-1/2" />
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
         ) : filteredProducts.length === 0 ? (
           <motion.div
@@ -629,14 +666,25 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
             className="bg-white border border-zinc-200 rounded-2xl py-14 px-6 text-center space-y-3"
           >
             {products.length === 0 ? (
-              <>
-                <p className="text-base font-semibold text-zinc-900">
-                  No products in the store yet
-                </p>
-                <p className="text-sm text-zinc-500">
-                  Products published in the Admin Control Panel will appear here dynamically from the live database.
-                </p>
-              </>
+              quotaExceeded ? (
+                <>
+                  <p className="text-base font-semibold text-zinc-900">
+                    Store catalog is temporarily unavailable
+                  </p>
+                  <p className="text-sm text-zinc-600 max-w-lg mx-auto">
+                    Your saved products are safe in the database, but today&apos;s free database read quota has been reached. They will load again once the daily quota resets (midnight Pacific Time) or after upgrading the Firebase database plan.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-base font-semibold text-zinc-900">
+                    No products in the store yet
+                  </p>
+                  <p className="text-sm text-zinc-500">
+                    Products published in the Admin Control Panel will appear here dynamically from the live database.
+                  </p>
+                </>
+              )
             ) : (
               <>
                 <p className="text-base font-semibold text-zinc-900">
@@ -675,16 +723,16 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
               const hasDiscount = effectivePrice < product.price;
               const compactThree = mobileCols === 3;
               const swatchColors = product.colors?.slice(0, 4) || [];
-              const staggerDelay = (idx % 12) * 0.05;
+              const staggerDelay = (idx % 8) * 0.025;
 
               return (
                 <motion.article
                   key={product.id}
-                  initial={{ opacity: 0, y: 22 }}
+                  initial={{ opacity: 0, y: 14 }}
                   whileInView={{ opacity: 1, y: 0 }}
-                  viewport={{ once: true, amount: 0.08 }}
+                  viewport={{ once: true, amount: 0.04 }}
                   transition={{
-                    duration: 0.42,
+                    duration: 0.28,
                     delay: staggerDelay,
                     ease: [0.16, 1, 0.3, 1],
                   }}

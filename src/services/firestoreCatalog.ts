@@ -4,13 +4,16 @@ import {
   deleteDoc,
   deleteField,
   doc,
+  DocumentData,
   getDoc,
   getDocs,
   limit,
   orderBy,
   query,
+  QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   updateDoc,
 } from 'firebase/firestore';
@@ -263,48 +266,216 @@ export interface CloudCatalogSnapshot {
   settings: StoreSettings | null;
   hasCloudData: boolean;
   quotaExceeded?: boolean;
+  quietHoursPaused?: boolean;
+}
+
+export function isBangladeshQuietHours(date: Date = new Date()): boolean {
+  let dhakaHour: number;
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Dhaka',
+      hour: 'numeric',
+      hourCycle: 'h23',
+    }).formatToParts(date);
+    const hourPart = parts.find((p) => p.type === 'hour')?.value;
+    const parsed = hourPart !== undefined ? Number(hourPart) : NaN;
+    dhakaHour = Number.isFinite(parsed)
+      ? parsed % 24
+      : (date.getUTCHours() + 6) % 24;
+  } catch {
+    dhakaHour = (date.getUTCHours() + 6) % 24;
+  }
+  // Hide product display between 1:00 AM and 7:00 AM Bangladesh Time (01:00 - 06:59)
+  return dhakaHour >= 1 && dhakaHour < 7;
 }
 
 const CLOUD_CATALOG_CACHE_KEY = 'dreammart_cloud_catalog_cache_v1';
-const CLOUD_CATALOG_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const CLOUD_CATALOG_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours (invalidated immediately on admin mutations)
+const IDB_NAME = 'dreammart_catalog_cache_db';
+const IDB_STORE = 'snapshots';
+const IDB_RECORD_KEY = 'catalog_v1';
+const FIRST_PAGE_LIMIT = 12;
+const REMAINING_PAGE_LIMIT = 108;
+const INITIAL_FETCH_TIMEOUT_MS = 9000;
+const REMAINING_FETCH_TIMEOUT_MS = 12000;
 
 interface CachedCloudCatalogPayload {
   savedAt: number;
+  timestamp?: number;
+  compact?: boolean;
   snapshot: CloudCatalogSnapshot;
 }
 
-function readCachedCloudCatalog(allowStale = false): CloudCatalogSnapshot | null {
+function readCachedCloudCatalogLocal(
+  allowStale = false
+): { payload: CachedCloudCatalogPayload; isFresh: boolean } | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(CLOUD_CATALOG_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedCloudCatalogPayload;
-    if (!parsed || typeof parsed.savedAt !== 'number' || !parsed.snapshot) {
+    const cachedTs =
+      typeof parsed?.timestamp === 'number'
+        ? parsed.timestamp
+        : typeof parsed?.savedAt === 'number'
+        ? parsed.savedAt
+        : null;
+    if (
+      !parsed ||
+      cachedTs === null ||
+      !parsed.snapshot ||
+      !Array.isArray(parsed.snapshot.products)
+    ) {
       return null;
     }
-    if (!allowStale && Date.now() - parsed.savedAt > CLOUD_CATALOG_CACHE_TTL_MS) {
+    const isFresh = Date.now() - cachedTs <= CLOUD_CATALOG_CACHE_TTL_MS;
+    if (!allowStale && !isFresh) {
       return null;
     }
-    return parsed.snapshot;
+    return { payload: { ...parsed, savedAt: cachedTs, timestamp: cachedTs }, isFresh };
   } catch {
     return null;
   }
 }
 
+export function getRecentCachedCloudCatalog(): CloudCatalogSnapshot | null {
+  if (isBangladeshQuietHours()) {
+    return null;
+  }
+  const hit = readCachedCloudCatalogLocal(false);
+  if (!hit) return null;
+  return hit.payload.snapshot;
+}
+
+function openCatalogIdb(): Promise<IDBDatabase | null> {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const req = window.indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const dbInstance = req.result;
+        if (!dbInstance.objectStoreNames.contains(IDB_STORE)) {
+          dbInstance.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readCachedCloudCatalogIdb(): Promise<{
+  payload: CachedCloudCatalogPayload;
+  isFresh: boolean;
+} | null> {
+  const dbInstance = await openCatalogIdb();
+  if (!dbInstance) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = dbInstance.transaction(IDB_STORE, 'readonly');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.get(IDB_RECORD_KEY);
+      req.onsuccess = () => {
+        const parsed = req.result as CachedCloudCatalogPayload | undefined;
+        dbInstance.close();
+        if (!parsed || typeof parsed.savedAt !== 'number' || !parsed.snapshot) {
+          resolve(null);
+          return;
+        }
+        const isFresh = Date.now() - parsed.savedAt <= CLOUD_CATALOG_CACHE_TTL_MS;
+        resolve({ payload: parsed, isFresh });
+      };
+      req.onerror = () => {
+        dbInstance.close();
+        resolve(null);
+      };
+    } catch {
+      try {
+        dbInstance.close();
+      } catch {
+        // ignore
+      }
+      resolve(null);
+    }
+  });
+}
+
+async function readBestCachedCloudCatalog(
+  allowStale = false
+): Promise<{ snapshot: CloudCatalogSnapshot; isFresh: boolean } | null> {
+  const localHit = readCachedCloudCatalogLocal(true);
+  if (localHit && (allowStale || localHit.isFresh)) {
+    return { snapshot: localHit.payload.snapshot, isFresh: localHit.isFresh };
+  }
+  const idbHit = await readCachedCloudCatalogIdb();
+  if (idbHit && (allowStale || idbHit.isFresh)) {
+    return { snapshot: idbHit.payload.snapshot, isFresh: idbHit.isFresh };
+  }
+  return null;
+}
+
 function writeCachedCloudCatalog(snapshot: CloudCatalogSnapshot): void {
   if (typeof window === 'undefined' || !snapshot.hasCloudData) return;
+  const now = Date.now();
+  const payload: CachedCloudCatalogPayload = {
+    savedAt: now,
+    timestamp: now,
+    snapshot: {
+      products: snapshot.products,
+      settings: snapshot.settings,
+      hasCloudData: snapshot.hasCloudData,
+    },
+  };
+
+  // Write full catalog to IndexedDB (supports large base64 product image sets reliably)
+  void openCatalogIdb().then((dbInstance) => {
+    if (!dbInstance) return;
+    try {
+      const tx = dbInstance.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(payload, IDB_RECORD_KEY);
+      tx.oncomplete = () => dbInstance.close();
+      tx.onerror = () => dbInstance.close();
+    } catch {
+      try {
+        dbInstance.close();
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  // Save fetched products + timestamp in localStorage (with compact single-thumbnail fallback if multi-image arrays exceed localStorage limit)
   try {
-    const payload: CachedCloudCatalogPayload = {
-      savedAt: Date.now(),
+    const serialized = JSON.stringify(payload);
+    if (serialized.length <= 2_500_000) {
+      window.localStorage.setItem(CLOUD_CATALOG_CACHE_KEY, serialized);
+      return;
+    }
+
+    const compactPayload: CachedCloudCatalogPayload = {
+      savedAt: now,
+      timestamp: now,
+      compact: true,
       snapshot: {
-        products: snapshot.products,
+        products: snapshot.products.map((p) => ({
+          ...p,
+          images: p.imageUrl ? [p.imageUrl] : undefined,
+        })),
         settings: snapshot.settings,
         hasCloudData: snapshot.hasCloudData,
       },
     };
-    window.localStorage.setItem(CLOUD_CATALOG_CACHE_KEY, JSON.stringify(payload));
+    const compactSerialized = JSON.stringify(compactPayload);
+    if (compactSerialized.length <= 3_500_000) {
+      window.localStorage.setItem(CLOUD_CATALOG_CACHE_KEY, compactSerialized);
+    }
   } catch {
-    // ignore storage quota errors
+    // localStorage quota reached; IndexedDB still holds the complete cache
   }
 }
 
@@ -315,92 +486,292 @@ export function invalidateCloudCatalogCache(): void {
   } catch {
     // ignore
   }
+  void openCatalogIdb().then((dbInstance) => {
+    if (!dbInstance) return;
+    try {
+      const tx = dbInstance.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(IDB_RECORD_KEY);
+      tx.oncomplete = () => dbInstance.close();
+      tx.onerror = () => dbInstance.close();
+    } catch {
+      try {
+        dbInstance.close();
+      } catch {
+        // ignore
+      }
+    }
+  });
+}
+
+function mapDocsToSortedProducts(
+  docs: QueryDocumentSnapshot<DocumentData, DocumentData>[]
+): Product[] {
+  const mapped = docs.map((d) => ({
+    product: mapProductDoc(d.id, d.data() as Record<string, unknown>),
+    sortTs: toMillis(d.data()?.createdAt),
+  }));
+  mapped.sort((a, b) => b.sortTs - a.sortTs);
+  return mapped.map((m) => m.product);
+}
+
+function mergeProductLists(primary: Product[], secondary: Product[]): Product[] {
+  const byId = new Map<string, Product>();
+  for (const item of primary) {
+    byId.set(item.id, item);
+  }
+  for (const item of secondary) {
+    if (!byId.has(item.id)) {
+      byId.set(item.id, item);
+    }
+  }
+  return Array.from(byId.values());
 }
 
 export async function fetchCloudCatalogSnapshot(options?: {
   bypassCache?: boolean;
+  onProgressiveUpdate?: (snapshot: CloudCatalogSnapshot) => void;
 }): Promise<CloudCatalogSnapshot> {
   if (!options?.bypassCache) {
-    const fresh = readCachedCloudCatalog(false);
-    if (fresh) {
-      return fresh;
+    const cached = await readBestCachedCloudCatalog(false);
+    if (cached) {
+      return cached.snapshot;
     }
   }
 
-  let latestProducts: Product[] = [];
+  let firstBatchProducts: Product[] = [];
   let hasAnyCloudProducts = false;
   let latestSettings: StoreSettings | null = null;
   let hasCloudSettings = false;
+  let quotaExceeded = false;
+  let orderedLastDoc: QueryDocumentSnapshot<DocumentData, DocumentData> | null = null;
+  let usedOrderedQuery = true;
 
-  try {
-    const productsQuery = query(collection(db, 'products'), limit(120));
-    const [productsSnap, settingsSnap] = await Promise.all([
-      getDocs(productsQuery),
+  const orderedFirstQuery = query(
+    collection(db, 'products'),
+    orderBy('createdAt', 'desc'),
+    limit(FIRST_PAGE_LIMIT)
+  );
+
+  const [productsResult, settingsResult] = await Promise.allSettled([
+    withTimeout(
+      getDocs(orderedFirstQuery),
+      INITIAL_FETCH_TIMEOUT_MS,
+      'Initial catalog load timed out'
+    ),
+    withTimeout(
       getDoc(doc(db, 'settings', 'store')),
-    ]);
+      INITIAL_FETCH_TIMEOUT_MS,
+      'Store settings load timed out'
+    ),
+  ]);
 
-    hasAnyCloudProducts = productsSnap.size > 0;
-    const mapped = productsSnap.docs.map((d) => ({
-      product: mapProductDoc(d.id, d.data() as Record<string, unknown>),
-      sortTs: toMillis(d.data()?.createdAt),
-    }));
-    mapped.sort((a, b) => b.sortTs - a.sortTs);
-    latestProducts = mapped.map((m) => m.product);
-
+  if (settingsResult.status === 'fulfilled') {
+    const settingsSnap = settingsResult.value;
     hasCloudSettings = settingsSnap.exists();
     latestSettings = settingsSnap.exists()
       ? mapSettingsDoc(settingsSnap.data() as Record<string, unknown>)
       : null;
+  } else if (isQuotaExceededError(settingsResult.reason)) {
+    quotaExceeded = true;
+    console.warn('Firestore daily read quota exceeded on store settings.');
+  }
 
-    const snapshot: CloudCatalogSnapshot = {
-      products: latestProducts,
-      settings: latestSettings,
-      hasCloudData: hasAnyCloudProducts || hasCloudSettings,
-    };
-    writeCachedCloudCatalog(snapshot);
-    return snapshot;
-  } catch (error) {
-    if (isQuotaExceededError(error)) {
-      console.warn('Firestore daily read quota exceeded. Using cached or local catalog.');
-      const stale = readCachedCloudCatalog(true);
-      if (stale) {
-        return { ...stale, quotaExceeded: true };
+  if (productsResult.status === 'fulfilled') {
+    const productsSnap = productsResult.value;
+    hasAnyCloudProducts = productsSnap.size > 0;
+    firstBatchProducts = mapDocsToSortedProducts(productsSnap.docs);
+    if (productsSnap.docs.length === FIRST_PAGE_LIMIT) {
+      orderedLastDoc = productsSnap.docs[productsSnap.docs.length - 1];
+    }
+  } else {
+    const err = productsResult.reason;
+    const msg = err instanceof Error ? err.message.toLowerCase() : '';
+    if (isQuotaExceededError(err)) {
+      quotaExceeded = true;
+      console.warn('Firestore daily read quota exceeded on products query.');
+    } else if (msg.includes('timed out')) {
+      usedOrderedQuery = false;
+      console.warn('Initial Firestore catalog request timed out after 9s.');
+    } else {
+      if (msg.includes('missing or insufficient permissions')) {
+        handleFirestoreError(err, OperationType.LIST, 'products');
       }
+      // Fallback to unordered bounded list if createdAt ordering is unavailable
+      usedOrderedQuery = false;
+      try {
+        const fallbackSnap = await withTimeout(
+          getDocs(query(collection(db, 'products'), limit(60))),
+          INITIAL_FETCH_TIMEOUT_MS,
+          'Fallback catalog load timed out'
+        );
+        hasAnyCloudProducts = fallbackSnap.size > 0;
+        firstBatchProducts = mapDocsToSortedProducts(fallbackSnap.docs);
+      } catch (fallbackErr) {
+        if (isQuotaExceededError(fallbackErr)) {
+          quotaExceeded = true;
+        }
+      }
+    }
+  }
+
+  if (quotaExceeded) {
+    const stale = await readBestCachedCloudCatalog(true);
+    if (stale) {
       return {
-        products: [],
-        settings: null,
-        hasCloudData: false,
+        products: hasAnyCloudProducts ? firstBatchProducts : stale.snapshot.products,
+        settings: latestSettings || stale.snapshot.settings,
+        hasCloudData: stale.snapshot.hasCloudData || hasAnyCloudProducts || hasCloudSettings,
         quotaExceeded: true,
       };
     }
-
-    const msg = error instanceof Error ? error.message.toLowerCase() : '';
-    if (msg.includes('missing or insufficient permissions')) {
-      handleFirestoreError(error, OperationType.LIST, 'products');
-    }
-
-    const stale = readCachedCloudCatalog(true);
-    if (stale) {
-      return stale;
-    }
     return {
-      products: [],
-      settings: null,
-      hasCloudData: false,
+      products: firstBatchProducts,
+      settings: latestSettings,
+      hasCloudData: hasAnyCloudProducts || hasCloudSettings,
+      quotaExceeded: true,
     };
   }
+
+  let finalProducts = firstBatchProducts;
+
+  // Progressive render: emit & cache first 12 products right away before loading any remaining pages
+  if (usedOrderedQuery && orderedLastDoc && options?.onProgressiveUpdate) {
+    const stage1Snapshot: CloudCatalogSnapshot = {
+      products: firstBatchProducts,
+      settings: latestSettings,
+      hasCloudData: hasAnyCloudProducts || hasCloudSettings,
+    };
+    writeCachedCloudCatalog(stage1Snapshot);
+    options.onProgressiveUpdate(stage1Snapshot);
+
+    try {
+      const remainingSnap = await withTimeout(
+        getDocs(
+          query(
+            collection(db, 'products'),
+            orderBy('createdAt', 'desc'),
+            startAfter(orderedLastDoc),
+            limit(REMAINING_PAGE_LIMIT)
+          )
+        ),
+        REMAINING_FETCH_TIMEOUT_MS,
+        'Remaining catalog load timed out'
+      );
+      if (remainingSnap.size > 0) {
+        const restProducts = mapDocsToSortedProducts(remainingSnap.docs);
+        finalProducts = mergeProductLists(firstBatchProducts, restProducts);
+      }
+    } catch (pageErr) {
+      if (isQuotaExceededError(pageErr)) {
+        quotaExceeded = true;
+      }
+    }
+  } else if (usedOrderedQuery && orderedLastDoc) {
+    try {
+      const remainingSnap = await withTimeout(
+        getDocs(
+          query(
+            collection(db, 'products'),
+            orderBy('createdAt', 'desc'),
+            startAfter(orderedLastDoc),
+            limit(REMAINING_PAGE_LIMIT)
+          )
+        ),
+        REMAINING_FETCH_TIMEOUT_MS,
+        'Remaining catalog load timed out'
+      );
+      if (remainingSnap.size > 0) {
+        const restProducts = mapDocsToSortedProducts(remainingSnap.docs);
+        finalProducts = mergeProductLists(firstBatchProducts, restProducts);
+      }
+    } catch {
+      // keep first batch
+    }
+  }
+
+  if (productsResult.status === 'rejected' && finalProducts.length === 0) {
+    const stale = await readBestCachedCloudCatalog(true);
+    if (stale) {
+      return {
+        ...stale.snapshot,
+        settings: latestSettings || stale.snapshot.settings,
+      };
+    }
+  }
+
+  const snapshot: CloudCatalogSnapshot = {
+    products: finalProducts,
+    settings: latestSettings,
+    hasCloudData: finalProducts.length > 0 || hasCloudSettings,
+    ...(quotaExceeded ? { quotaExceeded: true } : {}),
+  };
+  writeCachedCloudCatalog(snapshot);
+  return snapshot;
 }
 
 export function subscribeToCloudCatalog(
-  onUpdate: (snapshot: CloudCatalogSnapshot) => void
+  onUpdate: (snapshot: CloudCatalogSnapshot) => void,
+  options?: {
+    skipNetworkDuringQuietHours?: boolean;
+    onFetchingStart?: () => void;
+  }
 ): () => void {
   let cancelled = false;
 
-  void fetchCloudCatalogSnapshot().then((snapshot) => {
-    if (!cancelled) {
-      onUpdate(snapshot);
+  if (options?.skipNetworkDuringQuietHours && isBangladeshQuietHours()) {
+    const cachedSettings = readCachedCloudCatalogLocal(true)?.payload.snapshot.settings || null;
+    onUpdate({
+      products: [],
+      settings: cachedSettings,
+      hasCloudData: false,
+      quietHoursPaused: true,
+    });
+    return () => {
+      cancelled = true;
+    };
+  }
+
+  // 1. Check fresh localStorage cache (between 7 AM and 1 AM BD time) to save Firestore reads
+  const freshLocal = readCachedCloudCatalogLocal(false);
+  if (freshLocal && !cancelled) {
+    onUpdate(freshLocal.payload.snapshot);
+  }
+
+  const hydrate = async () => {
+    if (freshLocal?.isFresh && !freshLocal.payload.compact) {
+      return;
     }
-  });
+
+    // 2. Check IndexedDB if fresh (or upgrade compact thumbnail mirror locally with 0 Firestore reads)
+    const idbHit = await readCachedCloudCatalogIdb();
+    if (idbHit?.isFresh && !cancelled) {
+      onUpdate(idbHit.payload.snapshot);
+      return;
+    }
+
+    if (freshLocal?.isFresh) {
+      return;
+    }
+
+    // 3. No fresh local cache -> show loading spinner/skeleton while fetching from Firestore
+    if (!cancelled) {
+      options?.onFetchingStart?.();
+    }
+
+    const freshSnapshot = await fetchCloudCatalogSnapshot({
+      bypassCache: true,
+      onProgressiveUpdate: (partial) => {
+        if (!cancelled) {
+          onUpdate(partial);
+        }
+      },
+    });
+    if (!cancelled) {
+      onUpdate(freshSnapshot);
+    }
+  };
+
+  void hydrate();
 
   return () => {
     cancelled = true;

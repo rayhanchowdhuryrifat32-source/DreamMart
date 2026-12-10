@@ -1,5 +1,5 @@
 import React from 'react';
-import { Eye, Heart, ShoppingBag, Trash2 } from 'lucide-react';
+import { Eye, Heart, Moon, ShoppingBag, Trash2 } from 'lucide-react';
 import { motion } from 'motion/react';
 import {
   CATEGORY_LABELS,
@@ -11,6 +11,7 @@ import { ProductVisual } from './ProductVisual';
 
 interface WishlistViewProps {
   products: Product[];
+  quietHoursHidden?: boolean;
   wishlistIds: Set<string>;
   onToggleWishlist: (productId: string) => void;
   onAddToCart: (
@@ -27,6 +28,7 @@ interface WishlistViewProps {
 
 export const WishlistView: React.FC<WishlistViewProps> = ({
   products,
+  quietHoursHidden = false,
   wishlistIds,
   onToggleWishlist,
   onAddToCart,
@@ -34,7 +36,9 @@ export const WishlistView: React.FC<WishlistViewProps> = ({
   onQuickView,
   onBrowseCatalog,
 }) => {
-  const savedProducts = products.filter((p) => p.active && wishlistIds.has(p.id));
+  const savedProducts = quietHoursHidden
+    ? []
+    : products.filter((p) => p.active && wishlistIds.has(p.id));
 
   return (
     <motion.section
@@ -57,7 +61,22 @@ export const WishlistView: React.FC<WishlistViewProps> = ({
         </p>
       </div>
 
-      {savedProducts.length === 0 ? (
+      {quietHoursHidden ? (
+        <motion.div
+          initial={{ opacity: 0, scale: 0.96, y: 12 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+          className="bg-white border border-zinc-200 rounded-2xl p-8 sm:p-12 text-center space-y-4 max-w-xl mx-auto"
+        >
+          <Moon className="w-10 h-10 text-[#0F5C58] mx-auto stroke-[1.5]" />
+          <h2 className="text-lg font-bold text-zinc-900">
+            Storefront Paused (1:00 AM – 7:00 AM BST)
+          </h2>
+          <p className="text-sm text-zinc-600">
+            Product displays are hidden between 1:00 AM and 7:00 AM Bangladesh Time. Your saved items will reappear automatically at 7:00 AM BST.
+          </p>
+        </motion.div>
+      ) : savedProducts.length === 0 ? (
         <motion.div
           initial={{ opacity: 0, scale: 0.96, y: 12 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}

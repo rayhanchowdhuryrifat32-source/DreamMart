@@ -12,6 +12,7 @@ interface HeaderProps {
   searchQuery: string;
   onSearchChange: (query: string) => void;
   cartCount: number;
+  cartAddedPulse?: number;
   wishlistCount: number;
   onOpenCart: () => void;
   whatsappChatUrl?: string;
@@ -28,6 +29,7 @@ export const Header: React.FC<HeaderProps> = ({
   searchQuery,
   onSearchChange,
   cartCount,
+  cartAddedPulse = 0,
   wishlistCount,
   onOpenCart,
   whatsappChatUrl,
@@ -209,17 +211,41 @@ export const Header: React.FC<HeaderProps> = ({
             whileTap={{ scale: 0.96 }}
             className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 bg-[#D94A32] hover:bg-[#C03D27] text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D94A32]"
           >
-            <ShoppingBag className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span>Bag</span>
             <motion.span
-              key={cartCount}
-              initial={{ scale: 0.75, opacity: 0.5 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ type: 'spring', stiffness: 450, damping: 24 }}
-              className="tabular-nums"
+              key={`bag-icon-${cartAddedPulse}`}
+              initial={cartAddedPulse > 0 ? { rotate: -14, scale: 1.24 } : false}
+              animate={{ rotate: 0, scale: 1 }}
+              transition={{ type: 'spring', stiffness: 460, damping: 16 }}
+              className="inline-flex shrink-0"
             >
-              ({cartCount})
+              <ShoppingBag className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </motion.span>
+            <span>Bag</span>
+            <span className="relative inline-flex items-center justify-center">
+              {cartAddedPulse > 0 && (
+                <motion.span
+                  key={`bag-pulse-${cartAddedPulse}`}
+                  aria-hidden="true"
+                  initial={{ scale: 0.95, opacity: 0.7 }}
+                  animate={{ scale: 1.95, opacity: 0 }}
+                  transition={{ duration: 0.55, ease: 'easeOut', type: 'tween' }}
+                  className="absolute inset-0 rounded-full bg-white pointer-events-none"
+                />
+              )}
+              <motion.span
+                key={`bag-count-${cartAddedPulse}-${cartCount}`}
+                initial={
+                  cartAddedPulse > 0
+                    ? { scale: 1.48, y: -3 }
+                    : { scale: 0.85, opacity: 0.6 }
+                }
+                animate={{ scale: 1, y: 0, opacity: 1 }}
+                transition={{ type: 'spring', stiffness: 520, damping: 15 }}
+                className="relative inline-flex items-center justify-center min-w-[1.25rem] px-1.5 py-0.5 rounded-full bg-white text-[#D94A32] text-[11px] font-bold leading-none tabular-nums shadow-2xs"
+              >
+                {cartCount}
+              </motion.span>
+            </span>
           </motion.button>
 
           <button

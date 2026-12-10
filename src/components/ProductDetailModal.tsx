@@ -1,14 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   Heart,
   Minus,
   Plus,
+  RotateCcw,
   Share2,
   ShieldCheck,
   ShoppingBag,
   Star,
   X,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -89,6 +94,14 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const [reviewMsg, setReviewMsg] = useState<string | null>(null);
   const [reviewErr, setReviewErr] = useState<string | null>(null);
 
+  // Lightbox Zoom Preview State
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [zoomScale, setZoomScale] = useState(1);
+  const [zoomOrigin, setZoomOrigin] = useState<{ x: number; y: number }>({
+    x: 50,
+    y: 50,
+  });
+
   useEffect(() => {
     setActiveImageIdx(0);
     setSelectedSize(availableSizes[0]);
@@ -96,15 +109,38 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     setQuantity(1);
     setReviewMsg(null);
     setReviewErr(null);
+    setLightboxOpen(false);
+    setZoomScale(1);
+    setZoomOrigin({ x: 50, y: 50 });
   }, [product, availableSizes, availableColors]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (lightboxOpen) {
+          setLightboxOpen(false);
+          setZoomScale(1);
+          setZoomOrigin({ x: 50, y: 50 });
+        } else {
+          onClose();
+        }
+      } else if (lightboxOpen && galleryImages.length > 1) {
+        if (e.key === 'ArrowRight') {
+          setActiveImageIdx((prev) => (prev + 1) % galleryImages.length);
+          setZoomScale(1);
+          setZoomOrigin({ x: 50, y: 50 });
+        } else if (e.key === 'ArrowLeft') {
+          setActiveImageIdx(
+            (prev) => (prev - 1 + galleryImages.length) % galleryImages.length
+          );
+          setZoomScale(1);
+          setZoomOrigin({ x: 50, y: 50 });
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [onClose, lightboxOpen, galleryImages.length]);
 
   useEffect(() => {
     let active = true;
@@ -223,6 +259,58 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const effectivePrice = getEffectivePrice(product);
   const hasDiscount = effectivePrice < product.price;
   const activeImageUrl = galleryImages[activeImageIdx] || product.imageUrl;
+  const canOpenLightbox = Boolean(activeImageUrl);
+
+  const openLightbox = () => {
+    if (!canOpenLightbox) return;
+    setZoomScale(1);
+    setZoomOrigin({ x: 50, y: 50 });
+    setLightboxOpen(true);
+  };
+
+  const closeLightbox = () => {
+    setLightboxOpen(false);
+    setZoomScale(1);
+    setZoomOrigin({ x: 50, y: 50 });
+  };
+
+  const handleStepLightboxImage = (delta: number) => {
+    if (galleryImages.length <= 1) return;
+    setActiveImageIdx(
+      (prev) => (prev + delta + galleryImages.length) % galleryImages.length
+    );
+    setZoomScale(1);
+    setZoomOrigin({ x: 50, y: 50 });
+  };
+
+  const updatePointerOrigin = (
+    clientX: number,
+    clientY: number,
+    rect: DOMRect
+  ) => {
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const x = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+    const y = Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100));
+    setZoomOrigin({ x, y });
+  };
+
+  const handleLightboxImageClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (zoomScale <= 1) {
+      updatePointerOrigin(e.clientX, e.clientY, rect);
+      setZoomScale(2.25);
+    } else {
+      setZoomScale(1);
+      setZoomOrigin({ x: 50, y: 50 });
+    }
+  };
+
+  const handleLightboxPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (zoomScale <= 1) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    updatePointerOrigin(e.clientX, e.clientY, rect);
+  };
 
   const shareToWhatsAppUrl = useMemo(() => {
     const origin =
@@ -280,7 +368,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           {/* Contiguous Purchase Module */}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-8 items-start">
             <div className="md:col-span-6 space-y-3">
-              <div className="aspect-[4/3] rounded-xl overflow-hidden bg-stone-100 border border-zinc-200">
+              <div className="relative group aspect-[4/3] rounded-xl overflow-hidden bg-stone-100 border border-zinc-200">
                 <AnimatePresence mode="wait">
                   <motion.div
                     key={activeImageUrl || product.svgKey || 'visual'}
@@ -290,13 +378,41 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     transition={{ duration: 0.2 }}
                     className="w-full h-full"
                   >
-                    <ProductVisual
-                      imageUrl={activeImageUrl}
-                      svgKey={product.svgKey}
-                      alt={product.name}
-                    />
+                    {canOpenLightbox ? (
+                      <button
+                        type="button"
+                        onClick={openLightbox}
+                        aria-label={`Zoom preview for ${product.name}`}
+                        className="w-full h-full block cursor-zoom-in focus-visible:outline-2 focus-visible:outline-[#0F5C58]"
+                      >
+                        <ProductVisual
+                          imageUrl={activeImageUrl}
+                          svgKey={product.svgKey}
+                          alt={product.name}
+                          className="transition-transform duration-300 group-hover:scale-[1.03]"
+                        />
+                      </button>
+                    ) : (
+                      <ProductVisual
+                        imageUrl={activeImageUrl}
+                        svgKey={product.svgKey}
+                        alt={product.name}
+                      />
+                    )}
                   </motion.div>
                 </AnimatePresence>
+
+                {canOpenLightbox && (
+                  <button
+                    type="button"
+                    onClick={openLightbox}
+                    aria-label="Open full zoom preview"
+                    className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-950/75 hover:bg-zinc-950/90 text-white text-[11px] font-medium backdrop-blur-xs shadow-sm transition-opacity sm:opacity-85 sm:group-hover:opacity-100 cursor-zoom-in"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                    <span>Tap to Zoom</span>
+                  </button>
+                )}
               </div>
 
               {galleryImages.length > 1 && (
@@ -681,6 +797,185 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           </div>
         </div>
       </motion.div>
+
+      {/* Fullscreen Lightbox Zoom Preview */}
+      <AnimatePresence>
+        {lightboxOpen && activeImageUrl && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={closeLightbox}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${product.name} zoom preview`}
+            className="fixed inset-0 z-[60] bg-zinc-950/92 backdrop-blur-sm flex flex-col justify-between p-3 sm:p-5 select-none"
+          >
+            {/* Lightbox Header Controls */}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex flex-wrap items-center justify-between gap-2 text-white z-10"
+            >
+              <div className="min-w-0">
+                <p className="text-sm font-semibold truncate max-w-[60vw] sm:max-w-md">
+                  {product.name}
+                </p>
+                <p className="text-[11px] text-zinc-400">
+                  {zoomScale > 1
+                    ? 'Move pointer to inspect fabric & details · Click image to reset'
+                    : 'Click image or use + to zoom in on fabric & details'}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setZoomScale((z) => {
+                      const next = Math.max(1, Number((z - 0.75).toFixed(2)));
+                      if (next === 1) setZoomOrigin({ x: 50, y: 50 });
+                      return next;
+                    })
+                  }
+                  disabled={zoomScale <= 1}
+                  aria-label="Zoom out"
+                  className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-40 transition-colors cursor-pointer"
+                >
+                  <ZoomOut className="w-4 h-4" />
+                </button>
+                <span className="px-2 py-1 rounded bg-white/10 font-mono text-xs tabular-nums min-w-[3.25rem] text-center">
+                  {Math.round(zoomScale * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setZoomScale((z) => Math.min(3.25, Number((z + 0.75).toFixed(2))))
+                  }
+                  disabled={zoomScale >= 3.25}
+                  aria-label="Zoom in"
+                  className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-40 transition-colors cursor-pointer"
+                >
+                  <ZoomIn className="w-4 h-4" />
+                </button>
+                {zoomScale > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setZoomScale(1);
+                      setZoomOrigin({ x: 50, y: 50 });
+                    }}
+                    aria-label="Reset zoom"
+                    className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={closeLightbox}
+                  aria-label="Close zoom preview"
+                  className="p-2 rounded-lg bg-white/15 hover:bg-[#D94A32] text-white transition-colors cursor-pointer ml-1"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Lightbox Viewport */}
+            <div className="relative flex-1 min-h-0 flex items-center justify-center my-3">
+              {galleryImages.length > 1 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleStepLightboxImage(-1);
+                  }}
+                  aria-label="Previous image"
+                  className="absolute left-1 sm:left-3 z-10 p-2.5 rounded-full bg-zinc-900/75 hover:bg-zinc-800 text-white border border-white/15 transition-colors cursor-pointer"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+              )}
+
+              <motion.div
+                initial={{ scale: 0.96, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                exit={{ scale: 0.96, opacity: 0 }}
+                transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                onClick={handleLightboxImageClick}
+                onPointerMove={handleLightboxPointerMove}
+                className={`relative max-w-full max-h-full rounded-xl overflow-hidden bg-zinc-900 border border-white/10 shadow-2xl ${
+                  zoomScale > 1 ? 'cursor-zoom-out' : 'cursor-zoom-in'
+                }`}
+              >
+                <img
+                  src={activeImageUrl}
+                  alt={`${product.name} detailed preview`}
+                  referrerPolicy="no-referrer"
+                  draggable={false}
+                  style={{
+                    transform: `scale(${zoomScale})`,
+                    transformOrigin: `${zoomOrigin.x}% ${zoomOrigin.y}%`,
+                  }}
+                  className="max-h-[72dvh] max-w-[90vw] w-auto h-auto object-contain transition-transform duration-150 ease-out"
+                />
+              </motion.div>
+
+              {galleryImages.length > 1 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleStepLightboxImage(1);
+                  }}
+                  aria-label="Next image"
+                  className="absolute right-1 sm:right-3 z-10 p-2.5 rounded-full bg-zinc-900/75 hover:bg-zinc-800 text-white border border-white/15 transition-colors cursor-pointer"
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+
+            {/* Lightbox Thumbnail Strip */}
+            {galleryImages.length > 1 ? (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="flex items-center justify-center gap-2 overflow-x-auto pb-1 z-10"
+              >
+                {galleryImages.map((imgUrl, idx) => {
+                  const active = idx === activeImageIdx;
+                  return (
+                    <button
+                      key={`lightbox-thumb-${imgUrl}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setActiveImageIdx(idx);
+                        setZoomScale(1);
+                        setZoomOrigin({ x: 50, y: 50 });
+                      }}
+                      className={`w-12 h-12 rounded-lg overflow-hidden border-2 transition-all shrink-0 cursor-pointer ${
+                        active
+                          ? 'border-[#F89F8D] scale-105'
+                          : 'border-white/20 opacity-60 hover:opacity-100'
+                      }`}
+                    >
+                      <img
+                        src={imgUrl}
+                        alt={`${product.name} ${idx + 1}`}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="h-2" />
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 };
